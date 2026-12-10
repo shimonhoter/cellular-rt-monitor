@@ -22,6 +22,7 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
     private val gyro: Sensor? = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
     private val mag: Sensor? = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
     private var running = false
+    private var backMode = false
     // yaw rate (deg/s about the vertical axis) and measured / expected magnetic field strength, used to qualify drive calibration samples
     @Volatile private var yawPeak = 0.0
     @Volatile private var fieldRatio = 0.0
@@ -105,7 +106,8 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
         SensorManager.getRotationMatrixFromVector(rot, e.values)
         // rot maps device -> world (X east, Y north, Z up); columns are the device axes expressed in the world frame
         val topUp = rot[7].toDouble()                       // vertical component of the device Y axis (top edge)
-        val useBack = topUp > 0.82
+        backMode = if (backMode) topUp > 0.72 else topUp > 0.82            // hysteresis: no flapping between the two axes near the threshold
+        val useBack = backMode
         val east = if (useBack) -rot[2].toDouble() else rot[1].toDouble()
         val north = if (useBack) -rot[5].toDouble() else rot[4].toDouble()
         val n = Math.hypot(east, north)

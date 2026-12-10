@@ -60,7 +60,11 @@
   /* ---- compass mode: the phone's pointing direction (top edge / back when upright) drives the map orientation + a pointer line ---- */
   var compassOffset = 0, compassRaw = null, calibrating = false, compassRotate = false;
   compassRotate = prefGet("rt_compass_rotate") === "1";
-  compassOffset = parseFloat(prefGet("rt_compass_offset")) || 0;
+  // one calibration per pointing axis: the phone's top edge (flat / tilted) and its back (upright) need different corrections
+  var compassOffs = { top: parseFloat(prefGet("rt_compass_offset")) || 0 };
+  compassOffs.back = isNaN(parseFloat(prefGet("rt_compass_offset_back"))) ? compassOffs.top : parseFloat(prefGet("rt_compass_offset_back"));
+  compassOffset = compassOffs.top;
+  var offKey = function (m) { return m === "back" ? "rt_compass_offset_back" : "rt_compass_offset"; };
   var compassOn = false, compassAz = null, compassTilt = null, compassMode = "", compassAcc = -1, compassLine = null, lastCompassCenter = 0, devHandler = null;
   var COMPASS_NAMES = ["צפון", "צפון-צפון-מזרח", "צפון-מזרח", "מזרח-צפון-מזרח", "מזרח", "מזרח-דרום-מזרח", "דרום-מזרח", "דרום-דרום-מזרח", "דרום", "דרום-דרום-מערב", "דרום-מערב", "מערב-דרום-מערב", "מערב", "מערב-צפון-מערב", "צפון-מערב", "צפון-צפון-מערב"];
   var compassName = function (a) { return COMPASS_NAMES[Math.round(a / 22.5) % 16]; };
@@ -91,7 +95,7 @@
   }
   function setOffset(v) {
     compassOffset = Math.max(-180, Math.min(180, v));
-    prefSet("rt_compass_offset", compassOffset);
+    var m = compassMode === "back" ? "back" : "top"; compassOffs[m] = compassOffset; prefSet(offKey(m), compassOffset);
     if (compassRaw != null) { compassAz = norm(compassRaw + compassOffset); applyOrientation(); updateCompassLine(); updateUserMarker(); }
   }
   /** calibrate: the user points the phone at a known target and taps it on the map; the difference becomes a permanent correction */
@@ -134,7 +138,7 @@
   function driveStatus(txt) { var ro = $("rt-cmp-readout"); if (ro) ro.textContent = txt; var el = $("rt-map-compass"); if (el && drive.on) el.textContent = "🛣 כיול אוטומטי: " + txt; }
   function driveReset(full) {
     drive.comp = []; drive.yawPeak = 0; drive.fMin = null; drive.fMax = null; drive.lastB = null; drive.lastBT = 0; drive.mode = compassMode;
-    if (full) { drive.x = compassOffset; drive.P = 400; drive.n = 0; drive.accepted = 0; drive.rej = []; drive.lastT = 0; drive.lastApply = 0; }
+    if (full) { drive.x = compassOffset; drive.P = 400; drive.n = 0; drive.accepted = 0; drive.rej = []; drive.lastT = 0; drive.lastApply = 0; drive.tiltSlow = null; }
   }
   function setDriveCal(on) {
     drive.on = !!on; driveReset(true);
@@ -148,6 +152,14 @@
   /** compass samples arrive ~10 Hz: collect what the filter needs between two GPS fixes */
   function driveCompassSample(yaw, fr) {
     if (compassRaw == null) return;
+    if (typeof compassTilt === "number") {                                                  // the phone was moved/re-seated: its tilt jumps against the slow average
+      if (drive.tiltSlow == null) { drive.tiltSlow = compassTilt; drive.tiltFast = compassTilt; }
+      drive.tiltFast += 0.3 * (compassTilt - drive.tiltFast); drive.tiltSlow += 0.02 * (compassTilt - drive.tiltSlow);
+      if (Math.abs(drive.tiltFast - drive.tiltSlow) > 10) {
+        drive.tiltSlow = drive.tiltFast; drive.P = Math.max(drive.P, 100); drive.n = Math.min(drive.n, DRV.MIN_N - 1); drive.rej = []; drive.comp = [];
+        driveStatus("הטלפון הוזז — מכייל מחדש…");
+      }
+    }
     if (drive.mode !== compassMode) { driveReset(true); }                                   // the pointing axis changed: the old estimate does not apply
     drive.comp.push(compassRaw); if (drive.comp.length > 60) drive.comp.shift();
     if (typeof yaw === "number") drive.yawPeak = Math.max(drive.yawPeak, Math.abs(yaw));
@@ -217,6 +229,8 @@
     var pl = $("rt-cmp-readout"); if (pl) pl.textContent = Math.round(compassAz) + "° " + (compassOffset ? "(תיקון " + (compassOffset > 0 ? "+" : "") + compassOffset.toFixed(1) + "°)" : "");
   }
   window.onCompass = function (az, tilt, mode, acc, yaw, fieldRatio) {
+    var nm = mode === "back" ? "back" : "top";
+    if (nm !== (compassMode === "back" ? "back" : "top") || compassMode === "") compassOffset = compassOffs[nm];     // the pointing axis changed: use its own correction
     compassRaw = norm(az); compassAz = norm(az + compassOffset);          // sensor azimuth + the user's calibration correction
     compassTilt = tilt; compassMode = mode || ""; compassAcc = typeof acc === "number" ? acc : -1;
     if (drive.on) driveCompassSample(yaw, fieldRatio);
