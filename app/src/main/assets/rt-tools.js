@@ -7,6 +7,7 @@
   var map = null, attached = false, tool = null;
 
   var los = { ref: null, refMarker: null, overlay: null, vs: null, dem: null, picking: false, busy: false, hObs: 2, hTgt: 1.5, radius: 3000 };
+  var link = { A: null, B: null, markers: [], line: null, worst: null, picking: null, busy: false, result: null, dem: null };
   var heat = { overlay: null, model: null, modelKey: "", param: "rsrp", ci: 0, timer: null, assocRef: null };
 
   function toast(t, m, kind) { if (typeof showToast === "function") showToast(t, m, kind); }
@@ -36,14 +37,18 @@
     // leaving a tool hides its layer; entering shows it again
     if (tool === "los" && los.overlay) map.removeLayer(los.overlay);
     if (tool === "heat" && heat.overlay) map.removeLayer(heat.overlay);
+    if (tool === "link") linkLayers(false);
     if (map.closePopup) map.closePopup();
     tool = next;
-    setBtn("rt-tool-los", tool === "los"); setBtn("rt-tool-heat", tool === "heat");
+    setBtn("rt-tool-los", tool === "los"); setBtn("rt-tool-heat", tool === "heat"); setBtn("rt-tool-link", tool === "link");
+    $("rt-panel-link").classList.toggle("hidden", tool !== "link");
     $("rt-panel-los").classList.toggle("hidden", tool !== "los");
     $("rt-panel-heat").classList.toggle("hidden", tool !== "heat");
     los.picking = false; map.getContainer().style.cursor = "";
     if (tool === "los" && los.overlay) los.overlay.addTo(map);
     if (tool === "heat") { fillProviders(); refreshHeat(true); }
+    if (tool === "link") { linkLayers(true); linkDraw(); }
+    link.picking = null;
   }
 
   /* ---------------------------------- LOS ---------------------------------- */
@@ -110,6 +115,116 @@
     ]);
   }
   function opacity(id) { var v = parseInt($(id).value, 10); return (isNaN(v) ? 45 : v) / 100; }
+
+  /* --------------------- point-to-point link (line of sight between two points) --------------------- */
+  var VERDICT = {
+    clear: { color: "#16a34a", text: "✅ יש קו ראייה פתוח (אזור פרנל הראשון פנוי ב-60% ומעלה)" },
+    marginal: { color: "#f59e0b", text: "⚠️ יש קו ראייה, אך אזור פרנל חסום חלקית (קישור רדיו עלול להיחלש)" },
+    blocked: { color: "#dc2626", text: "⛔ אין קו ראייה — השטח חוסם את הקו" }
+  };
+  function lkStatus(t, bad) { var e = $("rt-link-status"); if (e) { e.textContent = t; e.style.color = bad ? "#fca5a5" : ""; } }
+  function linkLayers(on) {
+    var all = link.markers.concat([link.line, link.worst]).filter(Boolean);
+    all.forEach(function (l) { if (on) l.addTo(map); else map.removeLayer(l); });
+  }
+  function setLinkPoint(which, lat, lon, label) {
+    link[which] = { lat: lat, lon: lon, label: label || "" };
+    $("rt-link-" + which.toLowerCase()).textContent = lat.toFixed(5) + ", " + lon.toFixed(5) + (label ? " · " + label : "");
+    link.picking = null; map.getContainer().style.cursor = "";
+    link.result = null; linkDraw(); lkStatus(link.A && link.B ? "הנקודות נבחרו — לחץ \"חשב קישור\"" : "בחר גם את הנקודה השנייה");
+  }
+  function pickLink(which) { link.picking = which; map.getContainer().style.cursor = "crosshair"; lkStatus("לחץ על המפה או על תחנה כדי לבחור את נקודה " + which); }
+  // a station marker was clicked while a link point is being picked: use the station's exact position
+  window.rtLinkStationPick = function (lat, lon, label) {
+    if (tool !== "link" || !link.picking) return false;
+    setLinkPoint(link.picking, lat, lon, label); if (map.closePopup) map.closePopup(); return true;
+  };
+  function linkDraw() {
+    link.markers.forEach(function (m) { map.removeLayer(m); }); link.markers = [];
+    if (link.line) { map.removeLayer(link.line); link.line = null; }
+    if (link.worst) { map.removeLayer(link.worst); link.worst = null; }
+    ["A", "B"].forEach(function (w) {
+      var p = link[w]; if (!p) return;
+      link.markers.push(L.circleMarker([p.lat, p.lon], { radius: 9, color: "#fff", weight: 2, fillColor: w === "A" ? "#2563eb" : "#9333ea", fillOpacity: 1, interactive: false })
+        .bindTooltip(w, { permanent: true, direction: "center", className: "rt-link-tip" }).addTo(map));
+    });
+    if (link.A && link.B) {
+      var r = link.result, col = r ? VERDICT[r.verdict].color : "#64748b";
+      link.line = L.polyline([[link.A.lat, link.A.lon], [link.B.lat, link.B.lon]], { color: col, weight: 4, opacity: 0.9, dashArray: r && r.verdict !== "clear" ? "10 6" : null, interactive: false }).addTo(map);
+      if (r && r.verdict !== "clear") {
+        var w = r.verdict === "blocked" ? r.worst : r.fresnelWorst;
+        link.worst = L.circleMarker([w.lat, w.lon], { radius: 8, color: "#fff", weight: 2, fillColor: col, fillOpacity: 1, interactive: false }).addTo(map);
+      }
+    }
+  }
+  function drawProfile(r) {
+    var cv = $("rt-link-chart"); if (!cv) return;
+    var W = cv.clientWidth || 340, H = 150, dpr = window.devicePixelRatio || 1;
+    cv.width = W * dpr; cv.height = H * dpr; var c = cv.getContext("2d"); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.fillStyle = "#020617"; c.fillRect(0, 0, W, H);
+    var S = r.samples, L0 = 34, R0 = 6, T0 = 8, B0 = 16, pw = W - L0 - R0, ph = H - T0 - B0, D = r.distance;
+    var lo = Infinity, hi = -Infinity;
+    S.forEach(function (p) { lo = Math.min(lo, p.apparent, p.los - p.f1 * 0.6); hi = Math.max(hi, p.apparent, p.los + p.f1 * 0.6); });
+    var pad = Math.max(5, (hi - lo) * 0.08); lo -= pad; hi += pad;
+    var x = function (d) { return L0 + d / D * pw; }, y = function (z) { return T0 + (1 - (z - lo) / (hi - lo)) * ph; };
+    c.font = "10px sans-serif"; c.fillStyle = "#64748b"; c.strokeStyle = "#1e293b"; c.textAlign = "right"; c.textBaseline = "middle";
+    for (var i = 0; i <= 3; i++) { var z = lo + (hi - lo) * i / 3; c.beginPath(); c.moveTo(L0, y(z)); c.lineTo(L0 + pw, y(z)); c.stroke(); c.fillText(Math.round(z), L0 - 3, y(z)); }
+    c.textAlign = "center"; c.fillText("0", L0, H - 5); c.fillText((D / 1000).toFixed(1) + " ק״מ", L0 + pw - 14, H - 5);
+    // terrain (apparent, incl. earth bulge)
+    c.beginPath(); c.moveTo(x(0), y(lo));
+    S.forEach(function (p) { c.lineTo(x(p.d), y(p.apparent)); });
+    c.lineTo(x(D), y(lo)); c.closePath(); c.fillStyle = "#78583a"; c.fill();
+    // Fresnel (60 %) envelope
+    c.strokeStyle = "#38bdf8"; c.setLineDash([3, 3]); c.lineWidth = 1;
+    [1, -1].forEach(function (sg) { c.beginPath(); S.forEach(function (p, i) { var yy = y(p.los + sg * 0.6 * p.f1); i ? c.lineTo(x(p.d), yy) : c.moveTo(x(p.d), yy); }); c.stroke(); });
+    c.setLineDash([]);
+    // line of sight
+    var col = VERDICT[r.verdict].color; c.strokeStyle = col; c.lineWidth = 2; c.beginPath(); c.moveTo(x(0), y(S[0].los)); c.lineTo(x(D), y(S[S.length - 1].los)); c.stroke();
+    // antennas
+    c.strokeStyle = "#fff"; c.lineWidth = 2; [[0, r.eA, r.zA], [D, r.eB, r.zB]].forEach(function (a) { c.beginPath(); c.moveTo(x(a[0]), y(a[1])); c.lineTo(x(a[0]), y(a[2])); c.stroke(); });
+    if (r.verdict !== "clear") { var w = r.verdict === "blocked" ? r.worst : r.fresnelWorst; c.fillStyle = col; c.beginPath(); c.arc(x(w.d), y(w.apparent), 4, 0, 7); c.fill(); }
+  }
+  function linkSummary(r) {
+    var a = link.A, b = link.B, fmt = function (v) { return (Math.round(v * 10) / 10).toFixed(1); };
+    var w = r.worst;
+    return [
+      "קישור A↔B: " + VERDICT[r.verdict].text.replace(/^[^ ]+ /, ""),
+      "A: " + a.lat.toFixed(6) + ", " + a.lon.toFixed(6) + (a.label ? " (" + a.label + ")" : "") + " · גובה קרקע " + fmt(r.eA) + " מ׳ + אנטנה " + $("rt-link-ha").value + " מ׳",
+      "B: " + b.lat.toFixed(6) + ", " + b.lon.toFixed(6) + (b.label ? " (" + b.label + ")" : "") + " · גובה קרקע " + fmt(r.eB) + " מ׳ + אנטנה " + $("rt-link-hb").value + " מ׳",
+      "מרחק: " + (r.distance / 1000).toFixed(2) + " ק״מ · תדר " + r.fGHz + " GHz · k=" + fmt(r.k),
+      "מרווח מינימלי מעל השטח: " + fmt(r.minClear) + " מ׳ (במרחק " + Math.round(w.d) + " מ׳ מ-A, גובה שטח " + fmt(w.terrain) + " מ׳)",
+      "ניצול אזור פרנל ראשון בנקודה הקריטית: " + (isFinite(r.minRatio) ? Math.round(r.minRatio * 100) + "% פנוי" : "—")
+    ].join("\n");
+  }
+  function computeLink() {
+    if (link.busy) return;
+    if (!link.A || !link.B) { lkStatus("בחר את שתי הנקודות A ו-B", true); return; }
+    var hA = Math.max(0, parseFloat($("rt-link-ha").value) || 0), hB = Math.max(0, parseFloat($("rt-link-hb").value) || 0), f = parseFloat($("rt-link-f").value) || 2.1;
+    var D = window.RtTerrain && Math.hypot((link.B.lon - link.A.lon) * 111320 * Math.cos(link.A.lat * Math.PI / 180), (link.B.lat - link.A.lat) * 111320);
+    if (D > 80000) { lkStatus("המרחק גדול מדי (מעל 80 ק״מ)", true); return; }
+    if (D < 20) { lkStatus("הנקודות קרובות מדי", true); return; }
+    link.busy = true; lkStatus("טוען נתוני גובה…");
+    var pad = 0.004, b = { south: Math.min(link.A.lat, link.B.lat) - pad, north: Math.max(link.A.lat, link.B.lat) + pad, west: Math.min(link.A.lon, link.B.lon) - pad, east: Math.max(link.A.lon, link.B.lon) + pad };
+    var dem = null;
+    var tryLoad = function (z) { var d = new window.RtTerrain.Dem(z); return d.load(b, function (done, t) { lkStatus("טוען נתוני גובה " + done + "/" + t); }).then(function () { dem = d; }); };
+    tryLoad(D > 30000 ? 12 : 13).catch(function () { return tryLoad(12); }).then(function () {
+      var r = window.RtTerrain.profile(function (la, lo) { return dem.at(la, lo); }, link.A, link.B, hA, hB, f, 4 / 3);
+      link.result = r; link.dem = dem; linkDraw();
+      lkStatus(VERDICT[r.verdict].text); $("rt-link-status").style.color = VERDICT[r.verdict].color;
+      $("rt-link-detail").textContent = linkSummary(r);
+      $("rt-link-out").classList.remove("hidden"); drawProfile(r);
+      map.fitBounds([[b.south, b.west], [b.north, b.east]], { animate: true, padding: [30, 30] });
+    }).catch(function (e) { lkStatus((e.message || String(e)) + " — הורד נתוני גובה מראש ב-📥 אופליין כשיש רשת.", true); }).then(function () { link.busy = false; });
+  }
+  function clearLink() {
+    link.A = link.B = link.result = null; $("rt-link-a").textContent = "לא נבחרה"; $("rt-link-b").textContent = "לא נבחרה";
+    $("rt-link-out").classList.add("hidden"); linkDraw(); lkStatus("נוקה"); link.picking = null; map.getContainer().style.cursor = "";
+  }
+  function swapLink() {
+    if (!link.A || !link.B) return;
+    var A = link.A, B = link.B, ha = $("rt-link-ha").value; $("rt-link-ha").value = $("rt-link-hb").value; $("rt-link-hb").value = ha;
+    setLinkPoint("A", B.lat, B.lon, B.label); setLinkPoint("B", A.lat, A.lon, A.label);
+  }
 
   /* -------------------------------- heatmap -------------------------------- */
   function companyIdx() { var s = $("rt-heat-provider"); return s && s.value !== "" ? Number(s.value) : 0; }
@@ -187,6 +302,7 @@
   /* ---------------------------------- wiring ---------------------------------- */
   function onMapClick(e) {
     if (Date.now() - (window.__rtStationClickAt || 0) < 100) return;     // a station marker was clicked: its own popup wins
+    if (tool === "link") { if (link.picking) setLinkPoint(link.picking, e.latlng.lat, e.latlng.lng, ""); return; }
     if (tool === "los") { if (los.picking) { los.picking = false; map.getContainer().style.cursor = ""; setRef(e.latlng); } else showLosPopup(e.latlng); }
     else if (tool === "heat" && heat.overlay && map.hasLayer(heat.overlay)) showHeatPopup(e.latlng);
   }
@@ -195,6 +311,13 @@
     map = window.rtMap.map; attached = true;
     $("rt-tool-los").addEventListener("click", function () { activate("los"); });
     $("rt-tool-heat").addEventListener("click", function () { activate("heat"); });
+    $("rt-tool-link").addEventListener("click", function () { activate("link"); });
+    $("rt-link-pick-a").addEventListener("click", function () { pickLink("A"); });
+    $("rt-link-pick-b").addEventListener("click", function () { pickLink("B"); });
+    $("rt-link-swap").addEventListener("click", swapLink);
+    $("rt-link-go").addEventListener("click", computeLink);
+    $("rt-link-clear").addEventListener("click", clearLink);
+    $("rt-link-copy").addEventListener("click", function () { if (link.result && window.rtCopyText) window.rtCopyText(linkSummary(link.result)); });
     $("rt-los-pick").addEventListener("click", startPick);
     $("rt-los-go").addEventListener("click", computeLos);
     $("rt-los-clear").addEventListener("click", clearLos);

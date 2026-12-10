@@ -33,6 +33,8 @@
         .live-dot { animation: pulse-fast 1.2s infinite; }
 
         /* ---------- advanced analysis + printable report ---------- */
+        .leaflet-tooltip.rt-link-tip { background: transparent; border: 0; box-shadow: none; color: #fff; font-weight: 800; font-size: 11px; padding: 0; }
+        .leaflet-tooltip.rt-link-tip:before { display: none; }
         #rt-map { position: relative; z-index: 0; isolation: isolate; }   /* keep Leaflet panes below modals / toasts */
         .print-only { display: none; }
         #an-result .an-card { background:#0f172a; border:1px solid #1e293b; border-radius:10px; padding:10px; }
@@ -305,6 +307,7 @@
         <div class="flex flex-wrap items-center gap-1 text-[11px] shrink-0">
             <span class="text-slate-500">כלים:</span>
             <button type="button" id="rt-tool-los" class="px-2 py-1 rounded font-bold border bg-slate-800 text-slate-300 border-slate-700" title="אזורים עם קו ראייה סביב נקודה">👁 LOS</button>
+            <button type="button" id="rt-tool-link" class="px-2 py-1 rounded font-bold border bg-slate-800 text-slate-300 border-slate-700" title="קו ראייה ופרופיל שטח בין שתי נקודות (למשל שתי אנטנות)">📡 קישור A↔B</button>
             <button type="button" id="rt-tool-offline" onclick="rtOffline.open()" class="px-2 py-1 rounded font-bold border bg-slate-800 text-emerald-300 border-slate-700" title="שימוש במפה ובנתוני גובה ללא רשת">📥 אופליין</button>
             <button type="button" id="rt-tool-heat" class="px-2 py-1 rounded font-bold border bg-slate-800 text-slate-300 border-slate-700" title="עוצמת אות צפויה לפי ספק">🔥 Heatmap</button>
         </div>
@@ -325,6 +328,35 @@
                 <span class="text-slate-400"><span style="color:#16be46">■</span> יש קו ראייה <span style="color:#e12828">■</span> אין</span>
             </div>
             <div id="rt-los-status" class="text-slate-400">בחר נקודת ייחוס ולחץ "חשב LOS". הניתוח לפי פני השטח בלבד (ללא מבנים ועצים), נתוני גובה SRTM ~30 מ׳.</div>
+        </div>
+        <div id="rt-panel-link" class="hidden bg-slate-900 border border-sky-500/40 rounded-lg p-2 text-[11px] space-y-1.5 shrink-0 max-h-[46vh] overflow-y-auto">
+            <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" id="rt-link-pick-a" class="px-2 py-1 rounded bg-blue-600/30 text-blue-200 border border-blue-500/40 font-bold">📍 נקודה A</button>
+                <span class="text-slate-300" dir="ltr"><b id="rt-link-a">לא נבחרה</b></span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" id="rt-link-pick-b" class="px-2 py-1 rounded bg-purple-600/30 text-purple-200 border border-purple-500/40 font-bold">📍 נקודה B</button>
+                <span class="text-slate-300" dir="ltr"><b id="rt-link-b">לא נבחרה</b></span>
+                <button type="button" id="rt-link-swap" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700" title="החלף A ו-B">⇄</button>
+            </div>
+            <div class="text-slate-500">אפשר ללחוץ על המפה או על תחנת בסיס כדי לבחור נקודה במדויק.</div>
+            <div class="flex flex-wrap items-center gap-2 text-slate-300">
+                <label>גובה אנטנה A (מ׳) <input id="rt-link-ha" type="number" min="0" max="500" step="1" value="20" class="w-12 bg-slate-950 border border-slate-700 rounded px-1 text-slate-100" dir="ltr"></label>
+                <label>גובה אנטנה B (מ׳) <input id="rt-link-hb" type="number" min="0" max="500" step="1" value="20" class="w-12 bg-slate-950 border border-slate-700 rounded px-1 text-slate-100" dir="ltr"></label>
+                <label>תדר <select id="rt-link-f" class="bg-slate-950 border border-slate-700 rounded px-1 text-slate-100">
+                    <option value="0.8">700-900 MHz</option><option value="1.8">1800 MHz</option><option value="2.1" selected>2100 MHz</option><option value="2.6">2600 MHz</option><option value="3.5">3500 MHz (5G)</option><option value="5.8">5.8 GHz</option></select></label>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <button type="button" id="rt-link-go" class="px-2 py-1 rounded bg-sky-600 text-white font-bold">חשב קישור</button>
+                <button type="button" id="rt-link-clear" class="px-2 py-1 rounded bg-slate-800 text-slate-300 border border-slate-700">נקה</button>
+            </div>
+            <div id="rt-link-status" class="text-slate-400 font-bold">בחר את נקודות A ו-B (לדוגמה שתי אנטנות) ולחץ "חשב קישור". בדיקה לפי פני השטח בלבד (ללא מבנים ועצים).</div>
+            <div id="rt-link-out" class="hidden space-y-1">
+                <canvas id="rt-link-chart" class="w-full rounded border border-slate-800" style="height:150px;display:block"></canvas>
+                <div class="text-[10px] text-slate-500">חום = פני השטח (כולל עקמומיות כדור הארץ, k=4/3) · קו צבעוני = קו ראייה · מקווקו תכלת = 60% מאזור פרנל</div>
+                <pre id="rt-link-detail" class="text-slate-300 whitespace-pre-wrap break-words" style="font-family:inherit"></pre>
+                <button type="button" id="rt-link-copy" class="px-2 py-1 rounded bg-slate-800 text-slate-200 border border-slate-700">📋 העתק סיכום</button>
+            </div>
         </div>
         <div id="rt-panel-heat" class="hidden bg-slate-900 border border-orange-500/40 rounded-lg p-2 text-[11px] space-y-1.5 shrink-0">
             <div class="flex flex-wrap items-center gap-2 text-slate-300">

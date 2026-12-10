@@ -123,6 +123,41 @@
   /** Picks a tile zoom that keeps the tile count reasonable (z13 ~ 16 m/px at Israel's latitude). */
   function zoomFor(radius) { return radius > 9000 ? 12 : 13; }
 
-  var api = { Dem: Dem, viewshed: viewshed, renderViewshed: renderViewshed, boundsFor: boundsFor, zoomFor: zoomFor, worldPx: worldPx };
+  /**
+   * Point-to-point path profile (e.g. between two antennas).
+   * A, B: {lat,lon}; hA, hB: antenna heights above ground (m); fGHz: frequency for the Fresnel zone; k: effective-earth-radius factor.
+   * Returns samples (distance, terrain, apparent terrain incl. earth bulge, line of sight height, first Fresnel radius, clearance)
+   * and a verdict: "clear" (line of sight and >= 60% of the first Fresnel zone free), "marginal" (line of sight, Fresnel partly
+   * obstructed) or "blocked".
+   */
+  function profile(elev, A, B, hA, hB, fGHz, k, opts) {
+    opts = opts || {}; k = k || 4 / 3; fGHz = fGHz || 2.1;
+    var kLat = 111320, midLat = (A.lat + B.lat) / 2, kLon = 111320 * Math.cos(midLat * Math.PI / 180);
+    var dx = (B.lon - A.lon) * kLon, dy = (B.lat - A.lat) * kLat, D = Math.hypot(dx, dy);
+    var step = Math.max(opts.minStep || 10, D / (opts.maxSamples || 800)), n = Math.max(2, Math.ceil(D / step));
+    var eA = elev(A.lat, A.lon), eB = elev(B.lat, B.lon);
+    var zA = eA + hA, zB = eB + hB, Reff = EARTH_R * k, samples = [];
+    var minClear = Infinity, minIdx = -1, minRatio = Infinity, ratioIdx = -1;
+    for (var i = 0; i <= n; i++) {
+      var t = i / n, d = t * D, lat = A.lat + (B.lat - A.lat) * t, lon = A.lon + (B.lon - A.lon) * t;
+      var e = i === 0 ? eA : i === n ? eB : elev(lat, lon);
+      if (isNaN(e)) e = i > 0 ? samples[i - 1].terrain : 0;
+      var bulge = d * (D - d) / (2 * Reff), los = zA + (zB - zA) * t;
+      var f1 = (i === 0 || i === n) ? 0 : 17.32 * Math.sqrt((d / 1000) * ((D - d) / 1000) / (fGHz * (D / 1000)));
+      var clear = los - (e + bulge);
+      samples.push({ d: d, lat: lat, lon: lon, terrain: e, apparent: e + bulge, los: los, f1: f1, clearance: clear });
+      if (i > 0 && i < n) {
+        if (clear < minClear) { minClear = clear; minIdx = i; }
+        var ratio = f1 > 0 ? clear / f1 : Infinity;
+        if (ratio < minRatio) { minRatio = ratio; ratioIdx = i; }
+      }
+    }
+    if (minIdx < 0) { minClear = Math.min(zA - (eA), zB - eB); minIdx = 0; minRatio = Infinity; ratioIdx = 0; }
+    var verdict = minClear < 0 ? "blocked" : (minRatio < 0.6 ? "marginal" : "clear");
+    return { samples: samples, distance: D, eA: eA, eB: eB, zA: zA, zB: zB, minClear: minClear, worst: samples[minIdx], minRatio: minRatio, fresnelWorst: samples[ratioIdx],
+      verdict: verdict, fGHz: fGHz, k: k, step: step };
+  }
+
+  var api = { profile: profile, Dem: Dem, viewshed: viewshed, renderViewshed: renderViewshed, boundsFor: boundsFor, zoomFor: zoomFor, worldPx: worldPx };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.RtTerrain = api;
 })(typeof window !== "undefined" ? window : this);

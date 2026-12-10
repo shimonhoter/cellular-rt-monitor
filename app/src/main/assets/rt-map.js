@@ -149,7 +149,11 @@
       if (markers[k]) return;
       var idx = +k, st = styleFor(idx), m = L.circleMarker([d.rows[idx][0], d.rows[idx][1]], st);
       m.bindPopup(function () { return popupHtml(d.rows[idx], idx); }, { maxWidth: 300, autoPanPadding: [10, 60], closeOnClick: false });
-      m.on("click", function () { window.__rtStationClickAt = Date.now(); });
+      m.on("click", function () {
+        window.__rtStationClickAt = Date.now();
+        var rw = d.rows[idx];
+        if (window.rtLinkStationPick && window.rtLinkStationPick(rw[0], rw[1], d.companies[rw[2]] + " · " + [rw[4], rw[5]].filter(Boolean).join(", "))) setTimeout(function () { map.closePopup(); }, 0);
+      });
       m.on("popupopen", function () { openIdx = idx; });
       m.on("popupclose", function () { if (openIdx === idx) openIdx = null; if (forceIdx === idx) forceIdx = null; });
       antLayer.addLayer(m); markers[idx] = m;
