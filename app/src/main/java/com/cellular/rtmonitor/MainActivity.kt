@@ -32,6 +32,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modemController: RealModemController
     private val pollingHandler = Handler(Looper.getMainLooper())
     private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private var compassWanted = false
+    private val compass by lazy {
+        CompassTracker(this) { az, tilt, mode, acc ->
+            runOnUiThread {
+                if (::webView.isInitialized) {
+                    webView.evaluateJavascript("window.onCompass && window.onCompass($az, $tilt, '$mode', $acc)", null)
+                }
+            }
+        }
+    }
 
     private fun pushNetworkState() {
         if (!::webView.isInitialized) return
@@ -191,6 +201,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateShizukuUiState()
         startBackgroundMonitorServiceSafely()
+        if (compassWanted) compass.start()
         RecorderHub.start(this)
         // everything recorded while we were in the background is in the store: re-sync the UI from it
         if (::webView.isInitialized) {
@@ -533,6 +544,14 @@ class MainActivity : AppCompatActivity() {
         fun getHoPageR(beforeId: Long, limit: Int, from: Long, to: Long): String = sampleStore.hoPage(beforeId, limit, from, to)
 
         // ---- offline map / elevation tiles ----
+        /** Starts / stops the compass (rotation-vector sensor). Returns false when the phone has no suitable sensor. */
+        @JavascriptInterface
+        fun setCompass(on: Boolean): Boolean {
+            compassWanted = on
+            runOnUiThread { if (on) compass.start() else compass.stop() }
+            return !on || compass.isAvailable()
+        }
+
         @JavascriptInterface
         fun getTileCacheStats(): String = tileCache.stats()
 
@@ -828,6 +847,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (compassWanted) compass.stop()      // do not drain the battery in the background
         if (::webView.isInitialized) {
             webView.evaluateJavascript("window.rtPersistFullStateNow && window.rtPersistFullStateNow(true)", null)
         }

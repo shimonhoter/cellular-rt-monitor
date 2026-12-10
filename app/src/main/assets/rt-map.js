@@ -48,14 +48,88 @@
       heading = norm(Math.atan2(y, x) * 180 / Math.PI); lastPos = { lat: lat, lon: lon };
     }
   }
-  function applyHeadingRotation() {
-    if (!autoCenter || heading == null || !canRotate()) return;
+  /* ---- compass mode: the phone's pointing direction (top edge / back when upright) drives the map orientation + a pointer line ---- */
+  var compassOn = false, compassAz = null, compassTilt = null, compassMode = "", compassAcc = -1, compassLine = null, lastCompassCenter = 0, devHandler = null;
+  var COMPASS_NAMES = ["צפון", "צפון-צפון-מזרח", "צפון-מזרח", "מזרח-צפון-מזרח", "מזרח", "מזרח-דרום-מזרח", "דרום-מזרח", "דרום-דרום-מזרח", "דרום", "דרום-דרום-מערב", "דרום-מערב", "מערב-דרום-מערב", "מערב", "מערב-צפון-מערב", "צפון-מערב", "צפון-צפון-מערב"];
+  var compassName = function (a) { return COMPASS_NAMES[Math.round(a / 22.5) % 16]; };
+  function upHeading() {                                   // geographic direction that should point up on screen
+    if (compassOn && compassAz != null) return compassAz;
+    if (autoCenter && heading != null) return heading;
+    return null;
+  }
+  function applyOrientation() {
+    if (!canRotate()) return;
+    var up = upHeading(); if (up == null) return;
     var now = Date.now();
+    if (compassOn && compassAz != null) {                  // the compass is already smoothed natively: follow it directly
+      if (Math.abs(shortest(curBearing, -up)) >= 1.5 && now - lastBearingSet > 120) { lastBearingSet = now; curBearing = norm(-up); map.setBearing(curBearing); updateUserMarker(); }
+      return;
+    }
     // leaflet-rotate: bearing b turns the map clockwise by b, so "heading up" needs b = -heading
-    if (Math.abs(shortest(curBearing, -heading)) >= 4 && now - lastBearingSet > 700) { lastBearingSet = now; setBearingSmooth(norm(-heading)); }
+    if (Math.abs(shortest(curBearing, -up)) >= 4 && now - lastBearingSet > 700) { lastBearingSet = now; setBearingSmooth(norm(-up)); }
+  }
+  function destPoint(lat, lon, az, d) {
+    var R = 6371000, br = az * Math.PI / 180, la1 = lat * Math.PI / 180, lo1 = lon * Math.PI / 180, dr = d / R;
+    var la2 = Math.asin(Math.sin(la1) * Math.cos(dr) + Math.cos(la1) * Math.sin(dr) * Math.cos(br));
+    var lo2 = lo1 + Math.atan2(Math.sin(br) * Math.sin(dr) * Math.cos(la1), Math.cos(dr) - Math.sin(la1) * Math.sin(la2));
+    return [la2 * 180 / Math.PI, lo2 * 180 / Math.PI];
+  }
+  /** the line from the current position along the pointing direction, long enough to cross the whole visible map */
+  function updateCompassLine() {
+    var el = $("rt-map-compass");
+    if (!map) return;
+    if (!compassOn || compassAz == null || !loc) {
+      if (compassLine) { map.removeLayer(compassLine); compassLine = null; }
+      if (el) el.textContent = compassOn ? "🧭 ממתין לחיישן / מיקום…" : "";
+      return;
+    }
+    var b = map.getBounds(), diag = window.RtAssoc ? window.RtAssoc.dist(b.getSouth(), b.getWest(), b.getNorth(), b.getEast()) : 5000;
+    var len = Math.min(600000, Math.max(300, diag * 1.3)), end = destPoint(loc.lat, loc.lon, compassAz, len), pts = [[loc.lat, loc.lon], end];
+    if (!compassLine) compassLine = L.polyline(pts, { color: "#f59e0b", weight: 3, opacity: 0.95, dashArray: "12 7", interactive: false }).addTo(map);
+    else compassLine.setLatLngs(pts);
+    if (el) el.textContent = "🧭 " + Math.round(compassAz) + "° " + compassName(compassAz) + (compassMode === "back" ? " (גב המכשיר)" : "") + (compassAcc >= 0 && compassAcc < 2 ? " ⚠️ כייל חיישן" : "");
+  }
+  window.onCompass = function (az, tilt, mode, acc) {
+    compassAz = norm(az); compassTilt = tilt; compassMode = mode || ""; compassAcc = typeof acc === "number" ? acc : -1;
+    if (!compassOn) return;
+    applyOrientation(); updateCompassLine(); updateUserMarker();
+    if (autoCenter && Date.now() - lastCompassCenter > 250) { lastCompassCenter = Date.now(); centerOnUser(false); }
+  };
+  // browser fallback (no native sensor): W3C device orientation -> same top-edge / back-of-device logic
+  function onDeviceOrientation(e) {
+    if (e.alpha == null) return;
+    var d = Math.PI / 180, ca = Math.cos(e.alpha * d), sa = Math.sin(e.alpha * d), cb = Math.cos((e.beta || 0) * d), sb = Math.sin((e.beta || 0) * d), cg = Math.cos((e.gamma || 0) * d), sg = Math.sin((e.gamma || 0) * d);
+    var yE = -sa * cb, yN = ca * cb, yU = sb, zE = ca * sg + sa * sb * cg, zN = sa * sg - ca * sb * cg;
+    var back = yU > 0.82, E = back ? -zE : yE, N = back ? -zN : yN;
+    var az = e.webkitCompassHeading != null ? e.webkitCompassHeading : norm(Math.atan2(E, N) * 180 / Math.PI);
+    window.onCompass(az, Math.asin(Math.max(-1, Math.min(1, yU))) * 180 / Math.PI, back ? "back" : "top", 3);
+  }
+  function setCompass(on) {
+    compassOn = !!on;
+    var b = $("rt-map-compass-btn");
+    if (b) b.className = "px-2 py-1 rounded font-bold border " + (compassOn ? "bg-amber-600 text-white border-amber-400" : "bg-slate-800 text-slate-300 border-slate-700");
+    if (compassOn) {
+      var ok = true;
+      if (window.AndroidModem && window.AndroidModem.setCompass) ok = window.AndroidModem.setCompass(true);
+      else if (window.DeviceOrientationEvent) {
+        devHandler = onDeviceOrientation;
+        window.addEventListener("deviceorientationabsolute", devHandler, true);
+        window.addEventListener("deviceorientation", devHandler, true);
+      } else ok = false;
+      if (!ok) { compassOn = false; if (b) b.className = "px-2 py-1 rounded font-bold border bg-slate-800 text-slate-300 border-slate-700"; if (typeof showToast === "function") showToast("מצפן", "לא נמצא חיישן מצפן במכשיר", "warn"); return; }
+      if (!autoCenter) setAuto(true, true, true);                          // keep the position on screen; the zoom is left as is
+      if (typeof showToast === "function") showToast("מצפן", "המפה מסתובבת לפי כיוון ההצבעה של המכשיר, והקו הכתום יוצא ממיקומך");
+    } else {
+      if (window.AndroidModem && window.AndroidModem.setCompass) window.AndroidModem.setCompass(false);
+      if (devHandler) { window.removeEventListener("deviceorientationabsolute", devHandler, true); window.removeEventListener("deviceorientation", devHandler, true); devHandler = null; }
+      if (compassLine) { map.removeLayer(compassLine); compassLine = null; }
+      var el = $("rt-map-compass"); if (el) el.textContent = "";
+      if (!autoCenter || heading == null) setBearingSmooth(0); else setBearingSmooth(norm(-heading));
+    }
+    updateUserMarker();
   }
 
-  function setAuto(on, quiet) {
+  function setAuto(on, quiet, keepZoom) {
     autoCenter = !!on;
     var b = $("rt-map-auto");
     if (b) {
@@ -65,10 +139,10 @@
     }
     if (map) {
       if (autoCenter) {
-        if (map.getZoom() < 16 && loc) map.setZoom(17, { animate: false });        // navigation-style zoom
+        if (!keepZoom && map.getZoom() < 16 && loc) map.setZoom(17, { animate: false });        // navigation-style zoom
         if (loc) centerOnUser(false);
-        if (heading != null) setBearingSmooth(norm(-heading));
-      } else {
+        if (upHeading() != null) setBearingSmooth(norm(-upHeading()));
+      } else if (!compassOn) {
         setBearingSmooth(0);                                                       // back to north-up
       }
     }
@@ -79,12 +153,13 @@
     // never pan while a station popup is open, so the details stay readable
     if (openIdx != null && !zoomIn) return;
     var z = zoomIn ? Math.max(map.getZoom(), 15) : map.getZoom(), tgt = [loc.lat, loc.lon];
-    if (autoCenter && heading != null && canRotate()) {
+    var upH = upHeading();
+    if ((autoCenter || compassOn) && upH != null && canRotate()) {
       // keep the vehicle in the lower part of the screen (more road ahead), like a navigation app
-      var mpp = 40075016.686 * Math.cos(loc.lat * Math.PI / 180) / (256 * Math.pow(2, z)), ahead = map.getSize().y * 0.22 * mpp, h = heading * Math.PI / 180;
+      var mpp = 40075016.686 * Math.cos(loc.lat * Math.PI / 180) / (256 * Math.pow(2, z)), ahead = map.getSize().y * 0.22 * mpp, h = upH * Math.PI / 180;
       tgt = [loc.lat + ahead * Math.cos(h) / 111320, loc.lon + ahead * Math.sin(h) / (111320 * Math.cos(loc.lat * Math.PI / 180))];
     }
-    map.setView(tgt, z, { animate: !(autoCenter && canRotate()) });
+    map.setView(tgt, z, { animate: !((autoCenter || compassOn) && canRotate()) });
   }
 
   /* ------------------------ modem data per station ------------------------ */
@@ -323,11 +398,17 @@
     }
     ["rt-map-company", "rt-map-show-ant", "rt-map-only-assoc"].forEach(function (id) { var e = $(id); if (e) e.addEventListener("change", refreshAntennas); });
     $("rt-map-auto").addEventListener("click", function () { setAuto(!autoCenter); });
+    var cb = $("rt-map-compass-btn"); if (cb) cb.addEventListener("click", function () { setCompass(!compassOn); });
+    var fb = $("rt-map-full"); if (fb) fb.addEventListener("click", function () { toggleFull(); });
+    ["rt-float-exit"].forEach(function (id) { var e = $(id); if (e) e.addEventListener("click", function () { toggleFull(false); }); });
+    var fc = $("rt-float-compass"); if (fc) fc.addEventListener("click", function () { setCompass(!compassOn); });
+    var fa = $("rt-float-auto"); if (fa) fa.addEventListener("click", function () { setAuto(!autoCenter); });
+    var fg = $("rt-float-go"); if (fg) fg.addEventListener("click", function () { var g = $("rt-link-go"); if (g) g.click(); });
     $("rt-map-center-now").addEventListener("click", function () {
       if (loc) centerOnUser(true); else if (typeof showToast === "function") showToast("מפה", "ממתין למיקום GPS...", "warn");
     });
     var ex = $("rt-map-explain"); if (ex) ex.addEventListener("click", function () { alert(EXPLAIN); });
-    map.on("moveend", refreshAntennas);
+    map.on("moveend", function () { refreshAntennas(); updateCompassLine(); });
     map.on("zoomend", function () { restyleAll(); refreshAntennas(); });
     map.on("dragstart", function () { if (autoCenter) setAuto(false); });
     map.on("popupopen", function (e) {
@@ -358,7 +439,8 @@
   }
 
   function meIcon() {
-    var rot = heading == null ? null : norm(heading + curBearing);   // direction the map shows as "up" is -curBearing   // marker stays upright (rotateWithView:false), the arrow shows the heading
+    var hd = (compassOn && compassAz != null) ? compassAz : heading;
+    var rot = hd == null ? null : norm(hd + curBearing);   // direction the map shows as "up" is -curBearing   // marker stays upright (rotateWithView:false), the arrow shows the heading
     return L.divIcon({ className: "", iconSize: [34, 34], iconAnchor: [17, 17],
       html: '<div class="rt-me">' + (rot == null ? "" : '<div class="rt-me-arrow" style="transform:rotate(' + rot + 'deg)"></div>') + '<div class="rt-me-dot"></div></div>' });
   }
@@ -391,7 +473,8 @@
     updateHeading(lat, lon, bearingDev, speed);
     if (!map) return;
     drawUser();
-    if (first) centerOnUser(true); else if (autoCenter) { applyHeadingRotation(); centerOnUser(false); }
+    updateCompassLine();
+    if (first) centerOnUser(true); else if (autoCenter) { applyOrientation(); centerOnUser(false); }
   };
 
   if (!window.AndroidModem && navigator.geolocation) {
@@ -417,7 +500,18 @@
     try { document.execCommand("copy"); } catch (e) {} document.body.removeChild(ta);
   };
 
+  /* enlarge the map: hide the app header and every panel; floating controls stay */
+  function toggleFull(force) {
+    var on = typeof force === "boolean" ? force : !document.body.classList.contains("rt-fullmap");
+    document.body.classList.toggle("rt-fullmap", on);
+    var b = $("rt-map-full"); if (b) b.textContent = on ? "⤡" : "⤢ הגדל";
+    if (map) setTimeout(function () { map.invalidateSize(); refreshAntennas(); updateCompassLine(); }, 80);
+  }
+
   window.rtMap = {
+    toggleFull: toggleFull,
+    setCompass: setCompass,
+    _compass: function () { return { on: compassOn, az: compassAz }; },
     obsRows: obsRows,
     openStation: function (idx) {
       var d = data(); if (!map || !d) return;

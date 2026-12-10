@@ -39,6 +39,12 @@
         .rt-me-dot { position: absolute; left: 9px; top: 9px; width: 16px; height: 16px; border-radius: 50%; background: #2563eb; border: 3px solid #fff; box-shadow: 0 0 4px rgba(0,0,0,.6); }
         .rt-me-arrow { position: absolute; left: 0; top: 0; width: 34px; height: 34px; }
         .rt-me-arrow:before { content: ""; position: absolute; left: 9px; top: -6px; border-left: 8px solid transparent; border-right: 8px solid transparent; border-bottom: 16px solid #2563eb; filter: drop-shadow(0 0 2px #fff); }
+        /* enlarged map: only the map and a few floating controls remain */
+        body.rt-fullmap > header { display: none !important; }
+        body.rt-fullmap #view-map > *:not(#rt-map):not(#rt-map-float) { display: none !important; }
+        body.rt-fullmap #view-map { padding: 0 !important; gap: 0 !important; }
+        body.rt-fullmap #rt-map { border-radius: 0 !important; border: 0 !important; }
+        body.rt-fullmap #rt-map-float { display: flex !important; }
         #rt-map { position: relative; z-index: 0; isolation: isolate; }   /* keep Leaflet panes below modals / toasts */
         .print-only { display: none; }
         #an-result .an-card { background:#0f172a; border:1px solid #1e293b; border-radius:10px; padding:10px; }
@@ -282,7 +288,7 @@
     <!-- ===================================================================== -->
     <!-- TAB 2: LIVE LOG STREAM, EXPORT & IMPORT FILE                          -->
     <!-- ===================================================================== -->
-    <section id="view-map" class="tab-view hidden flex-1 flex flex-col p-1.5 gap-1.5 overflow-hidden">
+    <section id="view-map" class="tab-view hidden flex-1 flex flex-col p-1.5 gap-1.5 overflow-hidden relative">
         <div class="relative shrink-0" style="z-index:30">
             <div class="flex items-center gap-1">
                 <div class="relative flex-1">
@@ -295,6 +301,8 @@
         </div>
         <div class="flex flex-wrap items-center gap-1 text-[11px] shrink-0">
             <button type="button" id="rt-map-auto" class="px-2 py-1 rounded font-bold bg-slate-800 text-slate-300 border border-slate-700">מירכוז אוטומטי: כבוי</button>
+            <button type="button" id="rt-map-compass-btn" class="px-2 py-1 rounded font-bold border bg-slate-800 text-slate-300 border-slate-700" title="סיבוב המפה לפי כיוון ההצבעה של המכשיר (מצפן) וקו הצבעה על המפה">🧭 מצפן</button>
+            <button type="button" id="rt-map-full" class="px-2 py-1 rounded font-bold border bg-slate-800 text-slate-300 border-slate-700" title="הגדל את תצוגת המפה">⤢ הגדל</button>
             <button type="button" id="rt-map-center-now" class="px-2 py-1 rounded font-bold bg-cyan-600 text-white">🎯 מרכז עליי</button>
             <label class="flex items-center gap-1 text-slate-300"><input type="checkbox" id="rt-map-show-ant" checked> תחנות</label>
             <label class="flex items-center gap-1 text-slate-300" title="הצג רק תחנות שיש להן נתוני קליטה מהמודם"><input type="checkbox" id="rt-map-only-assoc"> עם נתוני קליטה</label>
@@ -305,6 +313,7 @@
             <select id="rt-map-company" class="bg-slate-800 text-slate-200 border border-slate-700 rounded px-1 py-0.5">
                 <option value="">כל הרשתות</option>
             </select>
+            <span id="rt-map-compass" class="font-bold text-amber-300"></span>
             <span id="rt-map-net" class="font-bold"></span>
             <span id="rt-map-info" class="text-slate-400 font-mono truncate"></span>
         </div>
@@ -343,7 +352,11 @@
                 <span class="text-slate-300" dir="ltr"><b id="rt-link-b">לא נבחרה</b></span>
                 <button type="button" id="rt-link-swap" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700" title="החלף A ו-B">⇄</button>
             </div>
-            <div class="text-slate-500">אפשר ללחוץ על המפה או על תחנת בסיס כדי לבחור נקודה במדויק.</div>
+            <div class="flex flex-wrap items-center gap-2">
+                <label class="text-slate-300 flex items-center gap-1"><input type="checkbox" id="rt-link-showlos" disabled> הצג שכבת LOS שחושבה</label>
+                <button type="button" id="rt-link-a-from-los" class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">A = נקודת הייחוס של LOS</button>
+            </div>
+            <div class="text-slate-500">אפשר ללחוץ על המפה או על תחנת בסיס כדי לבחור נקודה במדויק. כפתור "⤢ הגדל" מרחיב את המפה למסך מלא.</div>
             <div class="flex flex-wrap items-center gap-2 text-slate-300">
                 <label>גובה אנטנה A (מ׳) <input id="rt-link-ha" type="number" min="0" max="500" step="1" value="20" class="w-12 bg-slate-950 border border-slate-700 rounded px-1 text-slate-100" dir="ltr"></label>
                 <label>גובה אנטנה B (מ׳) <input id="rt-link-hb" type="number" min="0" max="500" step="1" value="20" class="w-12 bg-slate-950 border border-slate-700 rounded px-1 text-slate-100" dir="ltr"></label>
@@ -385,6 +398,13 @@
 
         <div id="rt-map-link" class="text-[11px] text-slate-300 bg-slate-900 border border-slate-800 rounded px-2 py-1 shrink-0">🔗 תחנה משוערת: ממתין לנתוני תא ולמיקום…</div>
         <div id="rt-map" class="flex-1 min-h-[240px] rounded-lg border border-slate-800 overflow-hidden" style="direction:ltr"></div>
+        <div id="rt-map-float" class="flex-wrap items-center gap-1 text-[11px]" style="display:none;position:absolute;top:6px;left:56px;right:6px;z-index:25">
+            <button type="button" id="rt-float-exit" class="px-2 py-1 rounded-full font-bold bg-slate-900/90 text-white border border-slate-600">⤡ סגור</button>
+            <button type="button" id="rt-float-auto" class="px-2 py-1 rounded-full font-bold bg-slate-900/90 text-white border border-slate-600">🎯</button>
+            <button type="button" id="rt-float-compass" class="px-2 py-1 rounded-full font-bold bg-slate-900/90 text-white border border-slate-600">🧭</button>
+            <button type="button" id="rt-float-go" class="px-2 py-1 rounded-full font-bold bg-sky-700/90 text-white border border-sky-400">📡 חשב קישור</button>
+            <span id="rt-float-status" class="px-2 py-0.5 rounded-full bg-slate-900/90 text-slate-100 border border-slate-700 max-w-full truncate"></span>
+        </div>
         <div id="rt-map-legend" class="text-[10px] text-slate-500 shrink-0 flex flex-wrap gap-x-3"></div>
     </section>
 

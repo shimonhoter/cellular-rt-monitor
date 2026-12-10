@@ -37,7 +37,7 @@
     // leaving a tool hides its layer; entering shows it again
     if (tool === "los" && los.overlay) map.removeLayer(los.overlay);
     if (tool === "heat" && heat.overlay) map.removeLayer(heat.overlay);
-    if (tool === "link") linkLayers(false);
+    if (tool === "link") { linkLayers(false); if (los.overlay) map.removeLayer(los.overlay); }
     if (map.closePopup) map.closePopup();
     tool = next;
     setBtn("rt-tool-los", tool === "los"); setBtn("rt-tool-heat", tool === "heat"); setBtn("rt-tool-link", tool === "link");
@@ -47,7 +47,7 @@
     los.picking = false; map.getContainer().style.cursor = "";
     if (tool === "los" && los.overlay) los.overlay.addTo(map);
     if (tool === "heat") { fillProviders(); refreshHeat(true); }
-    if (tool === "link") { linkLayers(true); linkDraw(); }
+    if (tool === "link") { linkLayers(true); linkDraw(); syncLosInLink(); var cbx = $("rt-link-showlos"); if (cbx) { cbx.disabled = !los.overlay; if (!los.overlay) cbx.checked = false; } }
     link.picking = null;
   }
 
@@ -122,7 +122,13 @@
     marginal: { color: "#f59e0b", text: "⚠️ יש קו ראייה, אך אזור פרנל חסום חלקית (קישור רדיו עלול להיחלש)" },
     blocked: { color: "#dc2626", text: "⛔ אין קו ראייה — השטח חוסם את הקו" }
   };
-  function lkStatus(t, bad) { var e = $("rt-link-status"); if (e) { e.textContent = t; e.style.color = bad ? "#fca5a5" : ""; } }
+  function lkStatus(t, bad) { var e = $("rt-link-status"); if (e) { e.textContent = t; e.style.color = bad ? "#fca5a5" : ""; } var f = $("rt-float-status"); if (f) f.textContent = t; }
+  /** the LOS layer computed in the LOS tool can be shown under the link tool as well */
+  function syncLosInLink() {
+    var cb = $("rt-link-showlos"), want = tool === "link" && cb && cb.checked && los.overlay;
+    if (!los.overlay) return;
+    if (want) { los.overlay.addTo(map); los.overlay.setOpacity(opacity("rt-los-opacity")); } else if (tool !== "los") map.removeLayer(los.overlay);
+  }
   function linkLayers(on) {
     var all = link.markers.concat([link.line, link.worst]).filter(Boolean);
     all.forEach(function (l) { if (on) l.addTo(map); else map.removeLayer(l); });
@@ -340,6 +346,11 @@
     $("rt-link-pick-a").addEventListener("click", function () { pickLink("A"); });
     $("rt-link-pick-b").addEventListener("click", function () { pickLink("B"); });
     $("rt-link-swap").addEventListener("click", swapLink);
+    $("rt-link-showlos").addEventListener("change", syncLosInLink);
+    $("rt-link-a-from-los").addEventListener("click", function () {
+      if (!los.ref) { lkStatus("אין נקודת ייחוס של LOS — חשב קודם שכבת LOS", true); return; }
+      setLinkPoint("A", los.ref.lat, los.ref.lon, "נקודת ייחוס LOS");
+    });
     // radio parameters do not need new terrain data: recompute the budget immediately
     ["rt-link-ptx", "rt-link-gtx", "rt-link-grx", "rt-link-loss", "rt-link-sens"].forEach(function (id) {
       $(id).addEventListener("input", function () { if (link.result) { renderBudget(link.result); $("rt-link-detail").textContent = linkSummary(link.result); } });

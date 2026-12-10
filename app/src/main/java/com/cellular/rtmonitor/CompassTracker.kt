@@ -1,0 +1,80 @@
+package com.cellular.rtmonitor
+
+import android.content.Context
+import android.hardware.GeomagneticField
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+
+/**
+ * Compass azimuth (degrees clockwise from TRUE north) of the direction the phone points at.
+ * The phone is assumed to be in portrait (the activity is locked to portrait).
+ *  - held flat / tilted: the top edge of the screen (the screen's long axis) is the pointing direction;
+ *  - held upright (top edge more than ~55° above the horizon): the back of the phone (camera direction) is used,
+ *    like a camera/AR compass, because the top edge then points at the sky.
+ * The magnetic azimuth from the rotation-vector sensor is corrected by the local magnetic declination.
+ */
+class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltDeg: Double, mode: String, accuracy: Int) -> Unit) : SensorEventListener {
+
+    private val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val sensor: Sensor? = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    private var running = false
+    private var sx = 0.0
+    private var sy = 0.0
+    private var lastMode = ""
+    private var lastPush = 0L
+    private var accuracy = SensorManager.SENSOR_STATUS_UNRELIABLE
+    private var declination = 0.0
+    private var declinationAt = 0L
+    private val rot = FloatArray(9)
+
+    fun isAvailable() = sensor != null
+    fun isRunning() = running
+
+    fun start(): Boolean {
+        if (sensor == null) return false
+        if (!running) {
+            sx = 0.0; sy = 0.0; lastMode = ""
+            running = sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+        }
+        return running
+    }
+
+    fun stop() {
+        if (running) { sm.unregisterListener(this); running = false }
+    }
+
+    private fun currentDeclination(): Double {
+        val now = System.currentTimeMillis()
+        if (now - declinationAt > 60_000) {
+            declinationAt = now
+            val lat = RecorderHub.lastLat ?: 31.5
+            val lon = RecorderHub.lastLon ?: 35.0
+            declination = try { GeomagneticField(lat.toFloat(), lon.toFloat(), 0f, now).declination.toDouble() } catch (_: Exception) { 0.0 }
+        }
+        return declination
+    }
+
+    override fun onSensorChanged(e: SensorEvent) {
+        SensorManager.getRotationMatrixFromVector(rot, e.values)
+        // rot maps device -> world (X east, Y north, Z up); columns are the device axes expressed in the world frame
+        val topUp = rot[7].toDouble()                       // vertical component of the device Y axis (top edge)
+        val useBack = topUp > 0.82
+        val east = if (useBack) -rot[2].toDouble() else rot[1].toDouble()
+        val north = if (useBack) -rot[5].toDouble() else rot[4].toDouble()
+        val n = Math.hypot(east, north)
+        if (n < 1e-3) return
+        val mode = if (useBack) "back" else "top"
+        if (mode != lastMode) { sx = east / n; sy = north / n; lastMode = mode }   // axis changed: restart the smoothing
+        else { sx = sx * 0.8 + east / n * 0.2; sy = sy * 0.8 + north / n * 0.2 }
+        val now = System.currentTimeMillis()
+        if (now - lastPush < 100) return
+        lastPush = now
+        val magnetic = Math.toDegrees(Math.atan2(sx, sy))
+        val trueAz = ((magnetic + currentDeclination()) % 360 + 360) % 360
+        onUpdate(trueAz, Math.toDegrees(Math.asin(topUp.coerceIn(-1.0, 1.0))), mode, accuracy)
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) { this.accuracy = accuracy }
+}
