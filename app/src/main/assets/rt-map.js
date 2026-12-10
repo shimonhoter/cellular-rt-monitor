@@ -49,13 +49,14 @@
     }
   }
   /* ---- compass mode: the phone's pointing direction (top edge / back when upright) drives the map orientation + a pointer line ---- */
-  var compassOffset = 0, compassRaw = null, calibrating = false;
+  var compassOffset = 0, compassRaw = null, calibrating = false, compassRotate = false;
+  try { compassRotate = localStorage.getItem("rt_compass_rotate") === "1"; } catch (e) {}
   try { compassOffset = parseFloat(localStorage.getItem("rt_compass_offset")) || 0; } catch (e) {}
   var compassOn = false, compassAz = null, compassTilt = null, compassMode = "", compassAcc = -1, compassLine = null, lastCompassCenter = 0, devHandler = null;
   var COMPASS_NAMES = ["צפון", "צפון-צפון-מזרח", "צפון-מזרח", "מזרח-צפון-מזרח", "מזרח", "מזרח-דרום-מזרח", "דרום-מזרח", "דרום-דרום-מזרח", "דרום", "דרום-דרום-מערב", "דרום-מערב", "מערב-דרום-מערב", "מערב", "מערב-צפון-מערב", "צפון-מערב", "צפון-צפון-מערב"];
   var compassName = function (a) { return COMPASS_NAMES[Math.round(a / 22.5) % 16]; };
   function upHeading() {                                   // geographic direction that should point up on screen
-    if (compassOn && compassAz != null) return compassAz;
+    if (compassOn) return compassRotate && compassAz != null ? compassAz : null;     // compass mode: fixed map unless rotation is switched on
     if (autoCenter && heading != null) return heading;
     return null;
   }
@@ -63,7 +64,7 @@
     if (!canRotate()) return;
     var up = upHeading(); if (up == null) return;
     var now = Date.now();
-    if (compassOn && compassAz != null) {                  // the compass is already smoothed natively: follow it directly
+    if (compassOn && compassRotate && compassAz != null) { // the compass is already smoothed natively: follow it directly
       if (Math.abs(shortest(curBearing, -up)) >= 1.5 && now - lastBearingSet > 120) { lastBearingSet = now; curBearing = norm(-up); map.setBearing(curBearing); updateUserMarker(); }
       return;
     }
@@ -94,6 +95,16 @@
     if (typeof showToast === "function") showToast("כיול מצפן", "תיקון " + (off > 0 ? "+" : "") + off.toFixed(1) + "° נשמר" + (d && d < 150 ? " — היעד קרוב (" + d + " מ׳), שגיאת GPS עלולה להשפיע; עדיף יעד רחוק" : ""));
   }
   window.rtCompassCalPick = function (lat, lon) { if (!calibrating) return false; finishCalibration(lat, lon); return true; };
+  /** compass mode keeps the map fixed (north up) so the pointer line sweeps over the geography; rotation is optional */
+  function setCompassRotate(on) {
+    compassRotate = !!on;
+    try { localStorage.setItem("rt_compass_rotate", compassRotate ? "1" : "0"); } catch (e) {}
+    var a = $("rt-cmp-rot"); if (a) a.classList.toggle("on", compassRotate);
+    if (!compassOn) return;
+    if (compassRotate && compassAz != null) { lastBearingSet = 0; applyOrientation(); } else setBearingSmooth(0);
+    updateCompassLine(); updateUserMarker();
+    if (typeof showToast === "function") showToast("מצפן", compassRotate ? "המפה מסתובבת לפי כיוון ההצבעה (הקו אנכי)" : "המפה קבועה (צפון למעלה) — הקו הכתום נע על המפה לפי כיוון ההצבעה");
+  }
   function destPoint(lat, lon, az, d) {
     var R = 6371000, br = az * Math.PI / 180, la1 = lat * Math.PI / 180, lo1 = lon * Math.PI / 180, dr = d / R;
     var la2 = Math.asin(Math.sin(la1) * Math.cos(dr) + Math.cos(la1) * Math.sin(dr) * Math.cos(br));
@@ -148,7 +159,8 @@
       } else ok = false;
       if (!ok) { compassOn = false; if (b) b.className = "px-2 py-1 rounded font-bold border bg-slate-800 text-slate-300 border-slate-700"; if (typeof showToast === "function") showToast("מצפן", "לא נמצא חיישן מצפן במכשיר", "warn"); return; }
       if (!autoCenter) setAuto(true, true, true);                          // keep the position on screen; the zoom is left as is
-      if (typeof showToast === "function") showToast("מצפן", "המפה מסתובבת לפי כיוון ההצבעה של המכשיר, והקו הכתום יוצא ממיקומך");
+      if (!compassRotate) setBearingSmooth(0);                             // fixed map: only the line moves
+      if (typeof showToast === "function") showToast("מצפן", compassRotate ? "המפה מסתובבת לפי כיוון ההצבעה, והקו הכתום יוצא ממיקומך" : "הקו הכתום יוצא ממיקומך בכיוון ההצבעה של המכשיר ונע על המפה (הכפתור ↻ סובב מסובב את המפה)");
     } else {
       if (window.AndroidModem && window.AndroidModem.setCompass) window.AndroidModem.setCompass(false);
       if (devHandler) { window.removeEventListener("deviceorientationabsolute", devHandler, true); window.removeEventListener("deviceorientation", devHandler, true); devHandler = null; }
@@ -451,6 +463,8 @@
           if (typeof showToast === "function") showToast("כיול מצפן", calibrating ? "כוון את המכשיר אל יעד ידוע (עדיף רחוק, ולא קרוב מ-150 מ׳) ולחץ עליו על המפה או על תחנה" : "הכיול בוטל");
         });
         row("rt-cmp-reset", "↺", "אפס תיקון", function () { setOffset(0); });
+        var rot = row("rt-cmp-rot", "↻ סובב", "סיבוב המפה לפי כיוון ההצבעה (כבוי: המפה קבועה והקו נע עליה)", function () { setCompassRotate(!compassRotate); });
+        if (compassRotate) rot.classList.add("on");
         L.DomEvent.disableClickPropagation(c);
         return c;
       }
@@ -594,7 +608,8 @@
   window.rtMap = {
     toggleFull: toggleFull,
     setCompass: setCompass,
-    _compass: function () { return { on: compassOn, az: compassAz, raw: compassRaw, offset: compassOffset }; },
+    _compass: function () { return { on: compassOn, az: compassAz, raw: compassRaw, offset: compassOffset, rotate: compassRotate }; },
+    setCompassRotate: setCompassRotate,
     obsRows: obsRows,
     openStation: function (idx) {
       var d = data(); if (!map || !d) return;
