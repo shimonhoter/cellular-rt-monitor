@@ -12,6 +12,15 @@
   var CONF_COLOR = { high: "#16a34a", mid: "#f59e0b", low: "#ef4444" };
   var CONF_LABEL = { high: "גבוהה", mid: "בינונית", low: "נמוכה" };
   var $ = function (id) { return document.getElementById(id); };
+  // settings are kept natively (SharedPreferences, committed at once) and in localStorage as a fallback
+  function prefGet(k) {
+    try { if (window.AndroidModem && window.AndroidModem.getPref) { var v = window.AndroidModem.getPref(k); if (v !== "") return v; } } catch (e) {}
+    try { return localStorage.getItem(k); } catch (e) { return null; }
+  }
+  function prefSet(k, v) {
+    try { if (window.AndroidModem && window.AndroidModem.setPref) window.AndroidModem.setPref(k, String(v)); } catch (e) {}
+    try { localStorage.setItem(k, String(v)); } catch (e) {}
+  }
   var esc = function (v) {
     return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   };
@@ -50,8 +59,8 @@
   }
   /* ---- compass mode: the phone's pointing direction (top edge / back when upright) drives the map orientation + a pointer line ---- */
   var compassOffset = 0, compassRaw = null, calibrating = false, compassRotate = false;
-  try { compassRotate = localStorage.getItem("rt_compass_rotate") === "1"; } catch (e) {}
-  try { compassOffset = parseFloat(localStorage.getItem("rt_compass_offset")) || 0; } catch (e) {}
+  compassRotate = prefGet("rt_compass_rotate") === "1";
+  compassOffset = parseFloat(prefGet("rt_compass_offset")) || 0;
   var compassOn = false, compassAz = null, compassTilt = null, compassMode = "", compassAcc = -1, compassLine = null, lastCompassCenter = 0, devHandler = null;
   var COMPASS_NAMES = ["צפון", "צפון-צפון-מזרח", "צפון-מזרח", "מזרח-צפון-מזרח", "מזרח", "מזרח-דרום-מזרח", "דרום-מזרח", "דרום-דרום-מזרח", "דרום", "דרום-דרום-מערב", "דרום-מערב", "מערב-דרום-מערב", "מערב", "מערב-צפון-מערב", "צפון-מערב", "צפון-צפון-מערב"];
   var compassName = function (a) { return COMPASS_NAMES[Math.round(a / 22.5) % 16]; };
@@ -82,7 +91,7 @@
   }
   function setOffset(v) {
     compassOffset = Math.max(-180, Math.min(180, v));
-    try { localStorage.setItem("rt_compass_offset", String(compassOffset)); } catch (e) {}
+    prefSet("rt_compass_offset", compassOffset);
     if (compassRaw != null) { compassAz = norm(compassRaw + compassOffset); applyOrientation(); updateCompassLine(); updateUserMarker(); }
   }
   /** calibrate: the user points the phone at a known target and taps it on the map; the difference becomes a permanent correction */
@@ -98,7 +107,7 @@
   /** compass mode keeps the map fixed (north up) so the pointer line sweeps over the geography; rotation is optional */
   function setCompassRotate(on) {
     compassRotate = !!on;
-    try { localStorage.setItem("rt_compass_rotate", compassRotate ? "1" : "0"); } catch (e) {}
+    prefSet("rt_compass_rotate", compassRotate ? "1" : "0");
     var a = $("rt-cmp-rot"); if (a) a.classList.toggle("on", compassRotate);
     if (!compassOn) return;
     if (compassRotate && compassAz != null) { lastBearingSet = 0; applyOrientation(); } else setBearingSmooth(0);
@@ -441,13 +450,13 @@
       carto: { url: "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png", attr: "© OpenStreetMap © CARTO" }
     };
     var srcId = "osm";
-    try { srcId = localStorage.getItem("rt_map_source") === "carto" ? "carto" : "osm"; } catch (e) {}
+    srcId = prefGet("rt_map_source") === "carto" ? "carto" : "osm";
     var tl = L.tileLayer(SOURCES[srcId].url, { maxZoom: 19, attribution: SOURCES[srcId].attr }).addTo(map);
     window.rtMapSource = function () { return srcId; };
     function setSource(id, auto) {
       if (!SOURCES[id] || id === srcId) return;
       srcId = id;
-      try { localStorage.setItem("rt_map_source", id); } catch (e) {}
+      prefSet("rt_map_source", id);
       tl.setUrl(SOURCES[id].url);
       map.attributionControl.removeAttribution(SOURCES[id === "osm" ? "carto" : "osm"].attr);
       map.attributionControl.addAttribution(SOURCES[id].attr);

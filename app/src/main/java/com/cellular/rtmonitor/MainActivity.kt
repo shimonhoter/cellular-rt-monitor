@@ -201,7 +201,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateShizukuUiState()
         startBackgroundMonitorServiceSafely()
-        if (compassWanted) compass.start()
+        if (compassWanted) { compass.start(); compass.setForeground(true) }
         RecorderHub.start(this)
         // everything recorded while we were in the background is in the store: re-sync the UI from it
         if (::webView.isInitialized) {
@@ -552,6 +552,17 @@ class MainActivity : AppCompatActivity() {
             return !on || compass.isAvailable()
         }
 
+        // small persistent settings (committed immediately, so they survive the app being closed or killed)
+        @JavascriptInterface
+        fun setPref(key: String, value: String) {
+            if (!key.startsWith("rt_")) return
+            getSharedPreferences("rt_prefs", MODE_PRIVATE).edit().putString(key, value).commit()
+        }
+
+        @JavascriptInterface
+        fun getPref(key: String): String =
+            getSharedPreferences("rt_prefs", MODE_PRIVATE).getString(key, "") ?: ""
+
         @JavascriptInterface
         fun getTileCacheStats(): String = tileCache.stats()
 
@@ -847,7 +858,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (compassWanted) compass.stop()      // do not drain the battery in the background
+        if (compassWanted) compass.setForeground(false)   // keep the sensor (and its heading estimate) alive, just slower and silent
         if (::webView.isInitialized) {
             webView.evaluateJavascript("window.rtPersistFullStateNow && window.rtPersistFullStateNow(true)", null)
         }
@@ -860,6 +871,7 @@ class MainActivity : AppCompatActivity() {
         Shizuku.removeBinderDeadListener(shizukuBinderDead)
         pollingHandler.removeCallbacksAndMessages(null)
         try { netCallback?.let { (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it) } } catch (_: Exception) {}
+        if (compassWanted) compass.stop()
         RecorderHub.removePayloadListener(uiPayloadListener)
         RecorderHub.removeLocationListener(uiLocationListener)
     }

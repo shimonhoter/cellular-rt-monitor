@@ -32,6 +32,8 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
     fun isAvailable() = sensor != null
     fun isRunning() = running
 
+    @Volatile private var foreground = true
+
     fun start(): Boolean {
         if (sensor == null) return false
         if (!running) {
@@ -39,6 +41,18 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
             running = sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
         }
         return running
+    }
+
+    /**
+     * The sensor stays registered while the app is in the background (the fusion keeps its heading estimate, so a calibration
+     * made earlier still holds after the app is minimized and reopened). In the background it runs at a slower rate and
+     * nothing is pushed to the UI.
+     */
+    fun setForeground(fg: Boolean) {
+        foreground = fg
+        if (running && sensor != null) {
+            sm.registerListener(this, sensor, if (fg) SensorManager.SENSOR_DELAY_GAME else SensorManager.SENSOR_DELAY_UI)   // re-registering only changes the rate
+        }
     }
 
     fun stop() {
@@ -68,6 +82,7 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
         val mode = if (useBack) "back" else "top"
         if (mode != lastMode) { sx = east / n; sy = north / n; lastMode = mode }   // axis changed: restart the smoothing
         else { sx = sx * 0.8 + east / n * 0.2; sy = sy * 0.8 + north / n * 0.2 }
+        if (!foreground) return                              // keep filtering, do not wake the UI
         val now = System.currentTimeMillis()
         if (now - lastPush < 100) return
         lastPush = now
