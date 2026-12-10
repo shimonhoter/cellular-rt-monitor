@@ -5,6 +5,7 @@
   var map = null, userMarker = null, accCircle = null, antLayer = null, built = false;
   var loc = null, autoCenter = false;
   var markers = {};                 // dataset row index -> circleMarker (kept across refreshes so open popups survive)
+  var forceIdx = null;              // a station that must stay on the map (opened from search)
   var openIdx = null;               // index of the station whose popup is currently open
   var assoc = null, assocTs = 0;    // result of RtAssoc.associate()
   var COLORS = ["#22c55e", "#f59e0b", "#a855f7", "#38bdf8", "#f43f5e"];
@@ -99,6 +100,8 @@
       var p = x.split(":"), v = f(row, p[0]);
       if (v) html += '<div><a href="#" data-doc="http://documents.sviva.gov.il/' + esc(v) + '" style="color:#0369a1">' + p[1] + " (PDF)</a></div>";
     });
+    var nb = 'style="padding:1px 6px;border:1px solid #94a3b8;border-radius:6px;background:#f1f5f9;font-size:11px;margin:2px 2px 0 0"';
+    html += '<div data-pt="' + row[0] + "," + row[1] + '"><button data-nav="waze" ' + nb + '>🚗 Waze</button><button data-nav="gmaps" ' + nb + '>🗺️ Google</button><button data-nav="share" ' + nb + ">📤 שתף</button></div>";
     return html + '<div style="color:#64748b;margin-top:4px">מקור: המשרד להגנת הסביבה (data.gov.il)</div></div>';
   }
 
@@ -140,6 +143,7 @@
         (assoc ? " · עם נתוני קליטה: " + Object.keys(assoc.bySite).length : "");
     }
     if (openIdx != null && markers[openIdx]) want[openIdx] = true;   // an open popup is never removed
+    if (forceIdx != null) want[forceIdx] = true;
     Object.keys(markers).forEach(function (k) { if (!want[k]) { antLayer.removeLayer(markers[k]); delete markers[k]; } });
     Object.keys(want).forEach(function (k) {
       if (markers[k]) return;
@@ -147,7 +151,7 @@
       m.bindPopup(function () { return popupHtml(d.rows[idx], idx); }, { maxWidth: 300, autoPanPadding: [10, 60], closeOnClick: false });
       m.on("click", function () { window.__rtStationClickAt = Date.now(); });
       m.on("popupopen", function () { openIdx = idx; });
-      m.on("popupclose", function () { if (openIdx === idx) openIdx = null; });
+      m.on("popupclose", function () { if (openIdx === idx) openIdx = null; if (forceIdx === idx) forceIdx = null; });
       antLayer.addLayer(m); markers[idx] = m;
     });
   }
@@ -262,6 +266,14 @@
           if (window.AndroidModem && window.AndroidModem.openUrl) window.AndroidModem.openUrl(u); else window.open(u, "_blank");
         });
       });
+      el.querySelectorAll("button[data-nav]").forEach(function (b) {
+        b.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          var c = b.parentNode.getAttribute("data-pt").split(","), pt = { lat: parseFloat(c[0]), lon: parseFloat(c[1]), name: "אנטנה סלולרית" };
+          if (!window.rtPlaces) return;
+          var a = b.getAttribute("data-nav"); if (a === "share") window.rtPlaces.share(pt); else window.rtPlaces.openIn(a, pt);
+        });
+      });
       el.querySelectorAll("a[data-explain]").forEach(function (a) { a.addEventListener("click", function (ev) { ev.preventDefault(); alert(EXPLAIN); }); });
     });
     setAuto(false, true);
@@ -269,6 +281,7 @@
     recompute();
     refreshAntennas();
     if (window.rtTools) window.rtTools.attach();
+    if (window.rtPlaces) window.rtPlaces.attach();
   }
 
   function drawUser() {
@@ -325,6 +338,14 @@
 
   window.rtMap = {
     obsRows: obsRows,
+    openStation: function (idx) {
+      var d = data(); if (!map || !d) return;
+      forceIdx = idx; openIdx = idx;
+      map.setView([d.rows[idx][0], d.rows[idx][1]], Math.max(map.getZoom(), 17), { animate: false });
+      setAuto(false, true);
+      refreshAntennas();
+      if (markers[idx]) markers[idx].openPopup();
+    },
     onShow: function () {
       build();
       if (map) setTimeout(function () { map.invalidateSize(); recompute(); }, 50);

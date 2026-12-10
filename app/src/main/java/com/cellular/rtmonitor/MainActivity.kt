@@ -558,6 +558,80 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun clearTileCache(kind: String) { tileCache.clear(if (kind == "dem") TileCache.Kind.DEM else TileCache.Kind.OSM) }
 
+        // ---- saved points of interest, sharing, navigation, place search ----
+        @JavascriptInterface
+        fun savePoisToDevice(json: String) {
+            try { File(filesDir, "pois.json").writeText(json, Charsets.UTF_8) } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
+        fun loadPoisFromDevice(): String = try {
+            val f = File(filesDir, "pois.json"); if (f.exists()) f.readText(Charsets.UTF_8) else ""
+        } catch (_: Exception) { "" }
+
+        @JavascriptInterface
+        fun shareText(text: String, title: String) {
+            runOnUiThread {
+                try {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, title)
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (_: Exception) {}
+            }
+        }
+
+        /** app = "waze" | "gmaps": opens the point in the navigation app, or in the browser if the app is missing. */
+        @JavascriptInterface
+        fun openLocation(app: String, lat: Double, lon: Double, label: String) {
+            val ll = String.format(java.util.Locale.US, "%.6f,%.6f", lat, lon)
+            val web = if (app == "waze") "https://waze.com/ul?ll=$ll&navigate=yes" else "https://www.google.com/maps/search/?api=1&query=$ll"
+            runOnUiThread {
+                val tries = ArrayList<Intent>()
+                if (app == "waze") tries.add(Intent(Intent.ACTION_VIEW, Uri.parse("waze://?ll=$ll&navigate=yes")))
+                else tries.add(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$ll?q=$ll(${Uri.encode(label)})")).setPackage("com.google.android.apps.maps"))
+                tries.add(Intent(Intent.ACTION_VIEW, Uri.parse(web)))
+                for (i in tries) {
+                    try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return@runOnUiThread } catch (_: Exception) {}
+                }
+                Toast.makeText(this@MainActivity, "לא נמצאה אפליקציה לפתיחת המיקום", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        /** Place search through Photon (as-you-type) or Nominatim; the answer arrives via window.onPlaceResults(token, provider, text). */
+        @JavascriptInterface
+        fun searchPlaces(token: String, provider: String, query: String, lat: Double, lon: Double) {
+            Thread {
+                var body = ""
+                var used = provider
+                fun get(url: String): String {
+                    val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                    return try {
+                        c.connectTimeout = 5000; c.readTimeout = 8000
+                        c.setRequestProperty("User-Agent", "RT-MON/4.2 (Android cellular monitor)")
+                        c.setRequestProperty("Accept-Language", "he,en")
+                        if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText() } else ""
+                    } finally { c.disconnect() }
+                }
+                try {
+                    val q = java.net.URLEncoder.encode(query, "UTF-8")
+                    val bias = if (lat != 0.0 || lon != 0.0) "&lat=%.4f&lon=%.4f".format(java.util.Locale.US, lat, lon) else ""
+                    body = get("https://photon.komoot.io/api/?limit=8&q=$q$bias")
+                    if (body.isEmpty()) {
+                        used = "nominatim"
+                        body = get("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=he&q=$q")
+                    }
+                } catch (_: Exception) { body = "" }
+                runOnUiThread {
+                    webView.evaluateJavascript(
+                        "window.onPlaceResults && window.onPlaceResults(${org.json.JSONObject.quote(token)}, ${org.json.JSONObject.quote(used)}, ${org.json.JSONObject.quote(body)})", null
+                    )
+                }
+            }.start()
+        }
+
         @JavascriptInterface
         fun copyText(text: String) {
             runOnUiThread {
