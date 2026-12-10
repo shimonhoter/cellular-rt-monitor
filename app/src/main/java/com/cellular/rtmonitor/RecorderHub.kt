@@ -34,11 +34,13 @@ object RecorderHub {
     private val handler = Handler(Looper.getMainLooper())
 
     private val payloadListeners = CopyOnWriteArrayList<(String) -> Unit>()
-    private val locationListeners = CopyOnWriteArrayList<(Double, Double, Float) -> Unit>()
+    private val locationListeners = CopyOnWriteArrayList<(Double, Double, Float, Float, Float) -> Unit>()
 
     @Volatile var lastLat: Double? = null
     @Volatile var lastLon: Double? = null
     @Volatile var lastAcc: Float? = null
+    @Volatile var lastBearing: Float = Float.NaN
+    @Volatile var lastSpeed: Float = -1f
 
     @Synchronized
     fun store(ctx: Context): SampleStore =
@@ -46,12 +48,12 @@ object RecorderHub {
 
     fun addPayloadListener(l: (String) -> Unit) { payloadListeners.addIfAbsent(l) }
     fun removePayloadListener(l: (String) -> Unit) { payloadListeners.remove(l) }
-    fun addLocationListener(l: (Double, Double, Float) -> Unit) {
+    fun addLocationListener(l: (Double, Double, Float, Float, Float) -> Unit) {
         locationListeners.addIfAbsent(l)
         val la = lastLat; val lo = lastLon
-        if (la != null && lo != null) l(la, lo, lastAcc ?: 0f)
+        if (la != null && lo != null) l(la, lo, lastAcc ?: 0f, lastBearing, lastSpeed)
     }
-    fun removeLocationListener(l: (Double, Double, Float) -> Unit) { locationListeners.remove(l) }
+    fun removeLocationListener(l: (Double, Double, Float, Float, Float) -> Unit) { locationListeners.remove(l) }
 
     fun hasPermissions(ctx: Context): Boolean =
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
@@ -112,7 +114,9 @@ object RecorderHub {
         val listener = object : LocationListener {
             override fun onLocationChanged(loc: Location) {
                 lastLat = loc.latitude; lastLon = loc.longitude; lastAcc = loc.accuracy
-                locationListeners.forEach { try { it(loc.latitude, loc.longitude, loc.accuracy) } catch (_: Exception) {} }
+                lastBearing = if (loc.hasBearing()) loc.bearing else Float.NaN
+                lastSpeed = if (loc.hasSpeed()) loc.speed else -1f
+                locationListeners.forEach { try { it(loc.latitude, loc.longitude, loc.accuracy, lastBearing, lastSpeed) } catch (_: Exception) {} }
             }
             @Deprecated("Deprecated in Java")
             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}

@@ -21,23 +21,70 @@
   function f(row, name) { return row[data().fields.indexOf(name)]; }
 
   /* ----------------------------- controls ----------------------------- */
+  /* ----------------- heading-up navigation (like Waze) while auto-centering ----------------- */
+  var heading = null, lastPos = null, bearingAnim = null, curBearing = 0, lastBearingSet = 0;
+  var canRotate = function () { return !!(map && map.setBearing); };
+  function norm(a) { return ((a % 360) + 360) % 360; }
+  function shortest(from, to) { var d = norm(to - from); return d > 180 ? d - 360 : d; }
+  function setBearingSmooth(target) {
+    if (!canRotate()) return;
+    if (bearingAnim) { cancelAnimationFrame(bearingAnim); bearingAnim = null; }
+    var from = curBearing, delta = shortest(from, target), t0 = performance.now(), dur = 600;
+    if (Math.abs(delta) < 0.5) return;
+    (function step(now) {
+      var k = Math.min(1, (now - t0) / dur), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;   // ease in-out
+      curBearing = norm(from + delta * e); map.setBearing(curBearing); updateUserMarker();
+      if (k < 1) bearingAnim = requestAnimationFrame(step); else bearingAnim = null;
+    })(t0);
+  }
+  /** heading (degrees clockwise from north) from the device bearing when moving, otherwise from successive positions */
+  function updateHeading(lat, lon, bearingDev, speed) {
+    if (typeof bearingDev === "number" && !isNaN(bearingDev) && typeof speed === "number" && speed >= 1.0) { heading = norm(bearingDev); lastPos = { lat: lat, lon: lon }; return; }
+    if (!lastPos) { lastPos = { lat: lat, lon: lon }; return; }
+    var d = window.RtAssoc ? window.RtAssoc.dist(lastPos.lat, lastPos.lon, lat, lon) : 0;
+    if (d >= 8) {                                                      // moved enough to know the direction
+      var y = Math.sin((lon - lastPos.lon) * Math.PI / 180) * Math.cos(lat * Math.PI / 180);
+      var x = Math.cos(lastPos.lat * Math.PI / 180) * Math.sin(lat * Math.PI / 180) - Math.sin(lastPos.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180) * Math.cos((lon - lastPos.lon) * Math.PI / 180);
+      heading = norm(Math.atan2(y, x) * 180 / Math.PI); lastPos = { lat: lat, lon: lon };
+    }
+  }
+  function applyHeadingRotation() {
+    if (!autoCenter || heading == null || !canRotate()) return;
+    var now = Date.now();
+    // leaflet-rotate: bearing b turns the map clockwise by b, so "heading up" needs b = -heading
+    if (Math.abs(shortest(curBearing, -heading)) >= 4 && now - lastBearingSet > 700) { lastBearingSet = now; setBearingSmooth(norm(-heading)); }
+  }
+
   function setAuto(on, quiet) {
     autoCenter = !!on;
     var b = $("rt-map-auto");
     if (b) {
-      b.textContent = "מירכוז אוטומטי: " + (autoCenter ? "דולק" : "כבוי");
+      b.textContent = "מירכוז אוטומטי: " + (autoCenter ? "דולק · כיוון נסיעה" : "כבוי");
       b.className = "px-2 py-1 rounded font-bold border " + (autoCenter
         ? "bg-emerald-600 text-white border-emerald-400" : "bg-slate-800 text-slate-300 border-slate-700");
     }
-    if (autoCenter && loc) centerOnUser(false);
-    if (!quiet && typeof showToast === "function") showToast("מפה", "מירכוז אוטומטי " + (autoCenter ? "דולק" : "כבוי"));
+    if (map) {
+      if (autoCenter) {
+        if (map.getZoom() < 16 && loc) map.setZoom(17, { animate: false });        // navigation-style zoom
+        if (loc) centerOnUser(false);
+        if (heading != null) setBearingSmooth(norm(-heading));
+      } else {
+        setBearingSmooth(0);                                                       // back to north-up
+      }
+    }
+    if (!quiet && typeof showToast === "function") showToast("מפה", autoCenter ? "מירכוז אוטומטי דולק — המפה מסתובבת לפי כיוון הנסיעה" : "מירכוז אוטומטי כבוי — צפון למעלה");
   }
   function centerOnUser(zoomIn) {
     if (!map || !loc) return;
     // never pan while a station popup is open, so the details stay readable
     if (openIdx != null && !zoomIn) return;
-    var z = zoomIn ? Math.max(map.getZoom(), 15) : map.getZoom();
-    map.setView([loc.lat, loc.lon], z, { animate: true });
+    var z = zoomIn ? Math.max(map.getZoom(), 15) : map.getZoom(), tgt = [loc.lat, loc.lon];
+    if (autoCenter && heading != null && canRotate()) {
+      // keep the vehicle in the lower part of the screen (more road ahead), like a navigation app
+      var mpp = 40075016.686 * Math.cos(loc.lat * Math.PI / 180) / (256 * Math.pow(2, z)), ahead = map.getSize().y * 0.22 * mpp, h = heading * Math.PI / 180;
+      tgt = [loc.lat + ahead * Math.cos(h) / 111320, loc.lon + ahead * Math.sin(h) / (111320 * Math.cos(loc.lat * Math.PI / 180))];
+    }
+    map.setView(tgt, z, { animate: !(autoCenter && canRotate()) });
   }
 
   /* ------------------------ modem data per station ------------------------ */
@@ -225,7 +272,7 @@
     if (!host) return;
     if (typeof L === "undefined") { host.innerHTML = '<div style="padding:12px;color:#94a3b8">ספריית המפה לא נטענה</div>'; return; }
     built = true;
-    map = L.map(host, { zoomControl: true, preferCanvas: true, minZoom: 6, maxZoom: 19 }).setView([31.8, 35.0], 8);
+    map = L.map(host, { zoomControl: true, preferCanvas: true, minZoom: 6, maxZoom: 19, rotate: !!L.Map.prototype.setBearing, bearing: 0, touchRotate: false, rotateControl: false }).setView([31.8, 35.0], 8);
     // base map sources: OpenStreetMap first, CARTO as an automatic fallback when OSM refuses the requests
     var SOURCES = {
       osm: { url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", attr: "© OpenStreetMap" },
@@ -310,38 +357,46 @@
     if (window.rtPlaces) window.rtPlaces.attach();
   }
 
+  function meIcon() {
+    var rot = heading == null ? null : norm(heading + curBearing);   // direction the map shows as "up" is -curBearing   // marker stays upright (rotateWithView:false), the arrow shows the heading
+    return L.divIcon({ className: "", iconSize: [34, 34], iconAnchor: [17, 17],
+      html: '<div class="rt-me">' + (rot == null ? "" : '<div class="rt-me-arrow" style="transform:rotate(' + rot + 'deg)"></div>') + '<div class="rt-me-dot"></div></div>' });
+  }
+  function updateUserMarker() { if (userMarker) userMarker.setIcon(meIcon()); }
   function drawUser() {
     if (!map || !loc) return;
     var ll = [loc.lat, loc.lon];
     if (!userMarker) {
       accCircle = L.circle(ll, { radius: loc.acc || 30, color: "#3b82f6", weight: 1, fillOpacity: 0.12, interactive: false }).addTo(map);
-      userMarker = L.circleMarker(ll, { radius: 8, color: "#fff", weight: 2, fillColor: "#2563eb", fillOpacity: 1 }).addTo(map);
+      userMarker = L.marker(ll, { icon: meIcon(), rotateWithView: false, zIndexOffset: 1000 }).addTo(map);
       userMarker.bindPopup(function () {
         var st = window.state || {}, sc = st.servingCell || {}, rf = st.rf || {};
         var v = function (x, u) { return typeof x === "number" ? x + " " + u : ""; };
         return '<div dir="rtl" style="font:12px/1.5 sans-serif"><b>המיקום שלי</b><br>' + esc((sc.tech || "") + " " + (sc.band || "")) +
           "<br>PCI: " + esc(sc.pci === "---" ? "" : sc.pci) + " | TAC: " + esc(sc.tac === "---" ? "" : sc.tac) +
-          "<br>RSRP: " + v(rf.rsrp, "dBm") + " | RSSI: " + v(rf.rssi, "dBm") + "<br>דיוק: " + Math.round(loc.acc || 0) + " מ׳</div>";
+          "<br>RSRP: " + v(rf.rsrp, "dBm") + " | RSSI: " + v(rf.rssi, "dBm") + "<br>דיוק: " + Math.round(loc.acc || 0) + " מ׳" +
+          (heading == null ? "" : "<br>כיוון: " + Math.round(heading) + "°") + "</div>";
       });
     } else {
-      userMarker.setLatLng(ll); accCircle.setLatLng(ll); accCircle.setRadius(loc.acc || 30);
+      userMarker.setLatLng(ll); accCircle.setLatLng(ll); accCircle.setRadius(loc.acc || 30); updateUserMarker();
     }
   }
 
-  window.onRealLocation = function (lat, lon, acc) {
-    if (typeof lat === "object" && lat) { acc = lat.acc; lon = lat.lon; lat = lat.lat; }
+  window.onRealLocation = function (lat, lon, acc, bearingDev, speed) {
+    if (typeof lat === "object" && lat) { acc = lat.acc; lon = lat.lon; bearingDev = lat.bearing; speed = lat.speed; lat = lat.lat; }
     if (typeof lat !== "number" || typeof lon !== "number") return;
     var first = !loc;
-    loc = { lat: lat, lon: lon, acc: acc };
+    loc = { lat: lat, lon: lon, acc: acc, speed: speed };
     window.rtLastLocation = loc;
+    updateHeading(lat, lon, bearingDev, speed);
     if (!map) return;
     drawUser();
-    if (first) centerOnUser(true); else if (autoCenter) centerOnUser(false);
+    if (first) centerOnUser(true); else if (autoCenter) { applyHeadingRotation(); centerOnUser(false); }
   };
 
   if (!window.AndroidModem && navigator.geolocation) {
     try {
-      navigator.geolocation.watchPosition(function (p) { window.onRealLocation(p.coords.latitude, p.coords.longitude, p.coords.accuracy); },
+      navigator.geolocation.watchPosition(function (p) { window.onRealLocation(p.coords.latitude, p.coords.longitude, p.coords.accuracy, p.coords.heading, p.coords.speed); },
         function () {}, { enableHighAccuracy: true, maximumAge: 1000 });
     } catch (e) {}
   }
@@ -380,6 +435,8 @@
     recompute: recompute,
     get map() { return map; },
     get assoc() { return assoc; },
-    _openIdx: function () { return openIdx; }
+    _openIdx: function () { return openIdx; },
+    _heading: function () { return heading; },
+    _bearing: function () { return curBearing; }
   };
 })();

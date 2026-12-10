@@ -35,6 +35,10 @@
         /* ---------- advanced analysis + printable report ---------- */
         .leaflet-tooltip.rt-link-tip { background: transparent; border: 0; box-shadow: none; color: #fff; font-weight: 800; font-size: 11px; padding: 0; }
         .leaflet-tooltip.rt-link-tip:before { display: none; }
+        .rt-me { position: relative; width: 34px; height: 34px; }
+        .rt-me-dot { position: absolute; left: 9px; top: 9px; width: 16px; height: 16px; border-radius: 50%; background: #2563eb; border: 3px solid #fff; box-shadow: 0 0 4px rgba(0,0,0,.6); }
+        .rt-me-arrow { position: absolute; left: 0; top: 0; width: 34px; height: 34px; }
+        .rt-me-arrow:before { content: ""; position: absolute; left: 9px; top: -6px; border-left: 8px solid transparent; border-right: 8px solid transparent; border-bottom: 16px solid #2563eb; filter: drop-shadow(0 0 2px #fff); }
         #rt-map { position: relative; z-index: 0; isolation: isolate; }   /* keep Leaflet panes below modals / toasts */
         .print-only { display: none; }
         #an-result .an-card { background:#0f172a; border:1px solid #1e293b; border-radius:10px; padding:10px; }
@@ -2330,6 +2334,7 @@ if (window.__rtStableV41) return;
 })();</script>
 
 <script src="vendor/leaflet.js"></script>
+<script src="vendor/leaflet-rotate.js"></script>
 <script src="antennas.js"></script>
 <script src="rt-assoc.js"></script>
 <script src="rt-terrain.js"></script>

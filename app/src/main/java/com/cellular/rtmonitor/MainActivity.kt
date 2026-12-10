@@ -179,9 +179,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val uiLocationListener: (Double, Double, Float) -> Unit = { lat, lon, acc ->
+    private val uiLocationListener: (Double, Double, Float, Float, Float) -> Unit = { lat, lon, acc, bearing, speed ->
         if (::webView.isInitialized) {
-            webView.evaluateJavascript("window.onRealLocation && window.onRealLocation($lat, $lon, $acc)", null)
+            val b = if (bearing.isNaN()) "null" else bearing.toString()
+            val sp = if (speed < 0f) "null" else speed.toString()
+            webView.evaluateJavascript("window.onRealLocation && window.onRealLocation($lat, $lon, $acc, $b, $sp)", null)
         }
     }
 
