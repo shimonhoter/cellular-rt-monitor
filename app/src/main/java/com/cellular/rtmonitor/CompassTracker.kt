@@ -24,7 +24,8 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
     private var running = false
     private var backMode = false
     // yaw rate (deg/s about the vertical axis) and measured / expected magnetic field strength, used to qualify drive calibration samples
-    @Volatile private var yawPeak = 0.0
+    private var yawSum = 0.0
+    private var yawN = 0
     @Volatile private var fieldRatio = 0.0
     private var expectedUt = 0.0
     private var gx = 0.0
@@ -94,7 +95,7 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
             gx = e.values[0].toDouble(); gy = e.values[1].toDouble(); gz = e.values[2].toDouble()
             // rotation rate about the world's vertical axis = angular velocity projected on "up" expressed in device axes (rot row 3)
             val yaw = Math.toDegrees(gx * rot[6] + gy * rot[7] + gz * rot[8])
-            if (Math.abs(yaw) > yawPeak) yawPeak = Math.abs(yaw)
+            yawSum += yaw; yawN++                      // averaged, not peak: road vibration and hand tremor must not look like a turn
             return
         }
         if (e.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
@@ -121,7 +122,7 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
         lastPush = now
         val magnetic = Math.toDegrees(Math.atan2(sx, sy))
         val trueAz = ((magnetic + currentDeclination()) % 360 + 360) % 360
-        val yaw = yawPeak; yawPeak = 0.0                      // peak since the previous push (~0.1 s); the page keeps the peak of the last second
+        val yaw = if (yawN > 0) yawSum / yawN else 0.0; yawSum = 0.0; yawN = 0     // mean yaw rate since the previous push (~0.1 s)
         onUpdate(trueAz, Math.toDegrees(Math.asin(topUp.coerceIn(-1.0, 1.0))), mode, accuracy, yaw, fieldRatio)
     }
 

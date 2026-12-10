@@ -122,7 +122,7 @@
      Every GPS fix is a measurement of the compass error:  z = (true travel direction from the GPS Doppler bearing) - (circular mean of the
      compass readings since the previous fix).  A fix is used only when it is trustworthy:
        - speed >= DRV.MIN_SPEED (the Doppler bearing is meaningless when slow) and the reported bearing accuracy <= DRV.MAX_BEARING_ACC;
-       - the car is not turning: gyroscope yaw rate (peak over the last second) <= DRV.MAX_YAW deg/s AND the GPS bearing changed by at
+       - the car is not turning: gyroscope yaw rate (MEAN over the last second, so vibration averages out) <= DRV.MAX_YAW deg/s AND the GPS bearing changed by at
          most DRV.MAX_DBEARING between consecutive fixes;
        - the magnetic field strength measured by the phone is within DRV.FIELD_LO..HI of the expected strength at this place
          (bridges, tunnels, trains and cars next to you distort it);
@@ -130,14 +130,14 @@
      The measurements feed a one-dimensional Kalman filter (state = offset, process noise = slow drift, measurement noise from the
      reported bearing accuracy + compass jitter). A measurement farther than 3 sigma from the estimate is rejected; only many
      consecutive consistent rejections (the sensor really changed) restart the estimate. The result and its uncertainty are shown. */
-  var DRV = { MIN_SPEED: 5, MAX_BEARING_ACC: 6, MAX_YAW: 2, MAX_DBEARING: 2, FIELD_LO: 0.8, FIELD_HI: 1.25, GATE: 3, SIGMA_C: 2, Q: 0.005, MIN_N: 3, RESTART: 15 };
+  var DRV = { MIN_SPEED: 5, MAX_BEARING_ACC: 6, MAX_YAW: 3, MAX_YAW_PK: 30, MAX_DBEARING: 2, FIELD_LO: 0.8, FIELD_HI: 1.25, GATE: 3, SIGMA_C: 2, Q: 0.005, MIN_N: 3, RESTART: 15 };
   var drive = { on: false };
   var rad = Math.PI / 180;
   function circMean(a, w) { var x = 0, y = 0, W = 0; a.forEach(function (v, i) { var k = w ? w[i] : 1; x += k * Math.cos(v * rad); y += k * Math.sin(v * rad); W += k; }); return { mean: norm(Math.atan2(y, x) / rad), R: Math.hypot(x, y) / (W || 1) }; }
   function circStd(a) { var r = circMean(a).R; return Math.sqrt(-2 * Math.log(Math.max(r, 1e-9))) / rad; }
   function driveStatus(txt) { var ro = $("rt-cmp-readout"); if (ro) ro.textContent = txt; var el = $("rt-map-compass"); if (el && drive.on) el.textContent = "🛣 כיול אוטומטי: " + txt; }
   function driveReset(full) {
-    drive.comp = []; drive.yawPeak = 0; drive.fMin = null; drive.fMax = null; drive.lastB = null; drive.lastBT = 0; drive.mode = compassMode;
+    drive.comp = []; drive.yawSum = 0; drive.yawN = 0; drive.yawPk = 0; drive.fMin = null; drive.fMax = null; drive.lastB = null; drive.lastBT = 0; drive.mode = compassMode;
     if (full) { drive.x = compassOffset; drive.P = 400; drive.n = 0; drive.accepted = 0; drive.rej = []; drive.lastT = 0; drive.lastApply = 0; drive.tiltSlow = null; }
   }
   function setDriveCal(on) {
@@ -162,19 +162,19 @@
     }
     if (drive.mode !== compassMode) { driveReset(true); }                                   // the pointing axis changed: the old estimate does not apply
     drive.comp.push(compassRaw); if (drive.comp.length > 60) drive.comp.shift();
-    if (typeof yaw === "number") drive.yawPeak = Math.max(drive.yawPeak, Math.abs(yaw));
+    if (typeof yaw === "number") { drive.yawSum += yaw; drive.yawN++; drive.yawPk = Math.max(drive.yawPk, Math.abs(yaw)); }
     if (typeof fr === "number" && fr > 0) { drive.fMin = drive.fMin == null ? fr : Math.min(drive.fMin, fr); drive.fMax = drive.fMax == null ? fr : Math.max(drive.fMax, fr); }
   }
   function feedDrive(lat, lon, acc, bearing, speed, bearingAcc) {
-    var now = Date.now(), comp = drive.comp, yawPeak = drive.yawPeak, fMin = drive.fMin, fMax = drive.fMax, lastB = drive.lastB, lastBT = drive.lastBT;
-    drive.comp = []; drive.yawPeak = 0; drive.fMin = null; drive.fMax = null;                // the next second starts empty
+    var now = Date.now(), comp = drive.comp, yawMean = drive.yawN ? drive.yawSum / drive.yawN : 0, yawPk = drive.yawPk, fMin = drive.fMin, fMax = drive.fMax, lastB = drive.lastB, lastBT = drive.lastBT;
+    drive.comp = []; drive.yawSum = 0; drive.yawN = 0; drive.yawPk = 0; drive.fMin = null; drive.fMax = null;                // the next second starts empty
     if (compassRaw == null) { driveStatus("ממתין לחיישן המצפן…"); return; }
     if (typeof bearing !== "number") { driveStatus("אין כיוון מה-GPS"); drive.lastB = null; return; }
     drive.lastB = bearing; drive.lastBT = now;
     if (typeof speed !== "number" || speed < DRV.MIN_SPEED) { driveStatus("ממתין לנסיעה (" + Math.round((speed || 0) * 3.6) + " קמ״ש)…"); return; }
     var sb = (typeof bearingAcc === "number" && bearingAcc > 0) ? bearingAcc : 4;
     if (sb > DRV.MAX_BEARING_ACC) { driveStatus("דיוק כיוון GPS נמוך (±" + sb.toFixed(1) + "°)"); return; }
-    if (yawPeak > DRV.MAX_YAW) { driveStatus("פנייה (" + yawPeak.toFixed(1) + "°/ש׳) — לא נמדד"); return; }
+    if (Math.abs(yawMean) > DRV.MAX_YAW || yawPk > DRV.MAX_YAW_PK) { driveStatus("פנייה (" + yawMean.toFixed(1) + "°/ש׳) — לא נמדד"); return; }
     if (lastB == null || now - lastBT > 3500) { driveStatus("אוסף…"); return; }
     var dB = Math.abs(shortest(lastB, bearing));
     if (dB > Math.max(DRV.MAX_DBEARING, 1.5 * sb)) { driveStatus("הכיוון משתנה (" + dB.toFixed(1) + "°)"); return; }
