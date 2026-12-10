@@ -105,7 +105,7 @@
     poiLayer.clearLayers();
     pois.forEach(function (p) {
       var m = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: "", html: '<div style="font-size:22px;line-height:22px;text-shadow:0 0 3px #000">⭐</div>', iconSize: [22, 22], iconAnchor: [11, 11] }), title: p.name });
-      m.on("click", function () { window.__rtStationClickAt = Date.now(); openPointPopup({ id: p.id, lat: p.lat, lon: p.lon, name: p.name, sub: p.note }); });
+      m.on("click", function () { window.__rtStationClickAt = Date.now(); if (window.rtToolPick && window.rtToolPick({ lat: p.lat, lng: p.lon }, p.name)) return; openPointPopup({ id: p.id, lat: p.lat, lon: p.lon, name: p.name, sub: p.note }); });
       poiLayer.addLayer(m);
     });
   }

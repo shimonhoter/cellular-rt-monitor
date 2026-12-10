@@ -309,6 +309,7 @@
         window.__rtStationClickAt = Date.now();
         var rw = d.rows[idx];
         if (window.rtCompassCalPick && window.rtCompassCalPick(rw[0], rw[1])) { setTimeout(function () { map.closePopup(); }, 0); return; }
+        if (window.rtToolPick && window.rtToolPick({ lat: rw[0], lng: rw[1] }, d.companies[rw[2]] + " · " + [rw[4], rw[5]].filter(Boolean).join(", "))) { setTimeout(function () { map.closePopup(); }, 0); return; }
         if (window.rtLinkStationPick && window.rtLinkStationPick(rw[0], rw[1], d.companies[rw[2]] + " · " + [rw[4], rw[5]].filter(Boolean).join(", "))) setTimeout(function () { map.closePopup(); }, 0);
       });
       m.on("popupopen", function () { openIdx = idx; });
@@ -526,7 +527,12 @@
     var ll = [loc.lat, loc.lon];
     if (!userMarker) {
       accCircle = L.circle(ll, { radius: loc.acc || 30, color: "#3b82f6", weight: 1, fillOpacity: 0.12, interactive: false }).addTo(map);
-      userMarker = L.marker(ll, { icon: meIcon(), rotateWithView: false, zIndexOffset: 1000 }).addTo(map);
+      // bubblingMouseEvents: a tap on "my location" must still reach the map (to pick a reference / link point there)
+      userMarker = L.marker(ll, { icon: meIcon(), rotateWithView: false, zIndexOffset: 500 }).addTo(map);
+      userMarker.on("click", function (e) {
+        window.__rtStationClickAt = Date.now();
+        if (window.rtToolPick && window.rtToolPick(e.latlng, "המיקום שלי")) setTimeout(function () { map.closePopup(); }, 0);
+      });
       userMarker.bindPopup(function () {
         var st = window.state || {}, sc = st.servingCell || {}, rf = st.rf || {};
         var v = function (x, u) { return typeof x === "number" ? x + " " + u : ""; };

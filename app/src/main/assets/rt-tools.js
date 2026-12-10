@@ -5,6 +5,9 @@
   var esc = function (v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
   var f1 = function (v) { return typeof v === "number" && isFinite(v) ? (Math.round(v * 10) / 10).toFixed(1) : "—"; };
   var map = null, attached = false, tool = null;
+  // markers of the tools sit ABOVE the user marker, so a point picked on top of "my location" stays visible
+  function refIcon() { return L.divIcon({ className: "", iconSize: [30, 30], iconAnchor: [15, 15], html: '<div class="rt-ref"></div>' }); }
+  function pinIcon(letter, color) { return L.divIcon({ className: "", iconSize: [28, 28], iconAnchor: [14, 14], html: '<div class="rt-pin" style="background:' + color + '">' + letter + "</div>" }); }
 
   var los = { ref: null, refMarker: null, overlay: null, vs: null, dem: null, picking: false, busy: false, hObs: 2, hTgt: 1.5, radius: 3000 };
   var link = { A: null, B: null, markers: [], line: null, worst: null, picking: null, busy: false, result: null, dem: null };
@@ -60,7 +63,8 @@
   function setRef(ll) {
     los.ref = { lat: ll.lat, lon: ll.lng };
     if (los.refMarker) map.removeLayer(los.refMarker);
-    los.refMarker = L.circleMarker(ll, { radius: 8, color: "#fff", weight: 2, fillColor: "#f59e0b", fillOpacity: 1, interactive: false }).addTo(map);
+    los.refMarker = L.marker(ll, { icon: refIcon(), interactive: false, keyboard: false, zIndexOffset: 3000 }).addTo(map);
+    if (map.closePopup) map.closePopup();                               // tapping "my location" also opens its popup: close it
     $("rt-los-ref").textContent = ll.lat.toFixed(5) + ", " + ll.lng.toFixed(5);
     losStatus("נקודת ייחוס נבחרה — לחץ \"חשב LOS\"");
   }
@@ -137,7 +141,7 @@
   function setLinkPoint(which, lat, lon, label) {
     link[which] = { lat: lat, lon: lon, label: label || "" };
     $("rt-link-" + which.toLowerCase()).textContent = lat.toFixed(5) + ", " + lon.toFixed(5) + (label ? " · " + label : "");
-    link.picking = null; map.getContainer().style.cursor = "";
+    link.picking = null; map.getContainer().style.cursor = ""; if (map.closePopup) map.closePopup();
     link.result = null; linkDraw(); lkStatus(link.A && link.B ? "הנקודות נבחרו — לחץ \"חשב קישור\"" : "בחר גם את הנקודה השנייה");
   }
   function pickLink(which) { link.picking = which; map.getContainer().style.cursor = "crosshair"; lkStatus("לחץ על המפה או על תחנה כדי לבחור את נקודה " + which); }
@@ -152,8 +156,7 @@
     if (link.worst) { map.removeLayer(link.worst); link.worst = null; }
     ["A", "B"].forEach(function (w) {
       var p = link[w]; if (!p) return;
-      link.markers.push(L.circleMarker([p.lat, p.lon], { radius: 9, color: "#fff", weight: 2, fillColor: w === "A" ? "#2563eb" : "#9333ea", fillOpacity: 1, interactive: false })
-        .bindTooltip(w, { permanent: true, direction: "center", className: "rt-link-tip" }).addTo(map));
+      link.markers.push(L.marker([p.lat, p.lon], { icon: pinIcon(w, w === "A" ? "#2563eb" : "#9333ea"), interactive: false, keyboard: false, zIndexOffset: 3000 }).addTo(map));
     });
     if (link.A && link.B) {
       var r = link.result, col = r ? VERDICT[r.verdict].color : "#64748b";
@@ -339,6 +342,16 @@
     if (tool === "los") { if (los.picking) { los.picking = false; map.getContainer().style.cursor = ""; setRef(e.latlng); } else showLosPopup(e.latlng); }
     else if (tool === "heat" && heat.overlay && map.hasLayer(heat.overlay)) showHeatPopup(e.latlng);
   }
+  /**
+   * Markers (my location, stations, saved points) swallow taps: Leaflet fires "click" on the marker only, never on the map.
+   * While a LOS-reference / link point is being picked, markers call this so the tap still picks that exact position.
+   */
+  window.rtToolPick = function (ll, label) {
+    var lat = ll.lat, lon = ll.lng != null ? ll.lng : ll.lon;
+    if (tool === "los" && los.picking) { los.picking = false; map.getContainer().style.cursor = ""; setRef({ lat: lat, lng: lon }); return true; }
+    if (tool === "link" && link.picking) { setLinkPoint(link.picking, lat, lon, label || ""); return true; }
+    return false;
+  };
   function attach() {
     if (attached || !window.rtMap || !window.rtMap.map) return;
     map = window.rtMap.map; attached = true;
@@ -421,5 +434,5 @@
     clear: function (k) { if (native() && confirm("למחוק את המטמון?")) { native().clearTileCache(k); offStats(); } }
   };
 
-  window.rtTools = { attach: attach, _los: los, _heat: heat, activate: activate, computeLos: computeLos, refreshHeat: refreshHeat, setRef: setRef };
+  window.rtTools = { attach: attach, _los: los, _heat: heat, _link: link, activate: activate, computeLos: computeLos, refreshHeat: refreshHeat, setRef: setRef };
 })();
