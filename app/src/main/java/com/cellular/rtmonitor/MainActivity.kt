@@ -34,10 +34,10 @@ class MainActivity : AppCompatActivity() {
     private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var compassWanted = false
     private val compass by lazy {
-        CompassTracker(this) { az, tilt, mode, acc ->
+        CompassTracker(this) { az, tilt, mode, acc, yaw, field ->
             runOnUiThread {
                 if (::webView.isInitialized) {
-                    webView.evaluateJavascript("window.onCompass && window.onCompass($az, $tilt, '$mode', $acc)", null)
+                    webView.evaluateJavascript("window.onCompass && window.onCompass($az, $tilt, '$mode', $acc, $yaw, $field)", null)
                 }
             }
         }
@@ -193,7 +193,8 @@ class MainActivity : AppCompatActivity() {
         if (::webView.isInitialized) {
             val b = if (bearing.isNaN()) "null" else bearing.toString()
             val sp = if (speed < 0f) "null" else speed.toString()
-            webView.evaluateJavascript("window.onRealLocation && window.onRealLocation($lat, $lon, $acc, $b, $sp)", null)
+            val ba = RecorderHub.lastBearingAcc.let { if (it.isNaN()) "null" else it.toString() }
+            webView.evaluateJavascript("window.onRealLocation && window.onRealLocation($lat, $lon, $acc, $b, $sp, $ba)", null)
         }
     }
 

@@ -15,11 +15,20 @@ import android.hardware.SensorManager
  *    like a camera/AR compass, because the top edge then points at the sky.
  * The magnetic azimuth from the rotation-vector sensor is corrected by the local magnetic declination.
  */
-class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltDeg: Double, mode: String, accuracy: Int) -> Unit) : SensorEventListener {
+class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltDeg: Double, mode: String, accuracy: Int, yawRateDps: Double, fieldRatio: Double) -> Unit) : SensorEventListener {
 
     private val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val sensor: Sensor? = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    private val gyro: Sensor? = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    private val mag: Sensor? = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
     private var running = false
+    // yaw rate (deg/s about the vertical axis) and measured / expected magnetic field strength, used to qualify drive calibration samples
+    @Volatile private var yawPeak = 0.0
+    @Volatile private var fieldRatio = 0.0
+    private var expectedUt = 0.0
+    private var gx = 0.0
+    private var gy = 0.0
+    private var gz = 0.0
     private var sx = 0.0
     private var sy = 0.0
     private var lastMode = ""
@@ -39,6 +48,8 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
         if (!running) {
             sx = 0.0; sy = 0.0; lastMode = ""
             running = sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+            gyro?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+            mag?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         }
         return running
     }
@@ -51,7 +62,10 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
     fun setForeground(fg: Boolean) {
         foreground = fg
         if (running && sensor != null) {
-            sm.registerListener(this, sensor, if (fg) SensorManager.SENSOR_DELAY_GAME else SensorManager.SENSOR_DELAY_UI)   // re-registering only changes the rate
+            val rate = if (fg) SensorManager.SENSOR_DELAY_GAME else SensorManager.SENSOR_DELAY_UI
+            sm.registerListener(this, sensor, rate)   // re-registering only changes the rate
+            gyro?.let { sm.registerListener(this, it, rate) }
+            mag?.let { sm.registerListener(this, it, rate) }
         }
     }
 
@@ -65,12 +79,29 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
             declinationAt = now
             val lat = RecorderHub.lastLat ?: 31.5
             val lon = RecorderHub.lastLon ?: 35.0
-            declination = try { GeomagneticField(lat.toFloat(), lon.toFloat(), 0f, now).declination.toDouble() } catch (_: Exception) { 0.0 }
+            try {
+                val gf = GeomagneticField(lat.toFloat(), lon.toFloat(), 0f, now)
+                declination = gf.declination.toDouble()
+                expectedUt = gf.fieldStrength.toDouble() / 1000.0          // nT -> uT
+            } catch (_: Exception) { declination = 0.0 }
         }
         return declination
     }
 
     override fun onSensorChanged(e: SensorEvent) {
+        if (e.sensor.type == Sensor.TYPE_GYROSCOPE) {
+            gx = e.values[0].toDouble(); gy = e.values[1].toDouble(); gz = e.values[2].toDouble()
+            // rotation rate about the world's vertical axis = angular velocity projected on "up" expressed in device axes (rot row 3)
+            val yaw = Math.toDegrees(gx * rot[6] + gy * rot[7] + gz * rot[8])
+            if (Math.abs(yaw) > yawPeak) yawPeak = Math.abs(yaw)
+            return
+        }
+        if (e.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
+            currentDeclination()
+            val b = Math.sqrt((e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]).toDouble())
+            fieldRatio = if (expectedUt > 1.0) b / expectedUt else 0.0
+            return
+        }
         SensorManager.getRotationMatrixFromVector(rot, e.values)
         // rot maps device -> world (X east, Y north, Z up); columns are the device axes expressed in the world frame
         val topUp = rot[7].toDouble()                       // vertical component of the device Y axis (top edge)
@@ -88,7 +119,8 @@ class CompassTracker(ctx: Context, private val onUpdate: (azimuth: Double, tiltD
         lastPush = now
         val magnetic = Math.toDegrees(Math.atan2(sx, sy))
         val trueAz = ((magnetic + currentDeclination()) % 360 + 360) % 360
-        onUpdate(trueAz, Math.toDegrees(Math.asin(topUp.coerceIn(-1.0, 1.0))), mode, accuracy)
+        val yaw = yawPeak; yawPeak = 0.0                      // peak since the previous push (~0.1 s); the page keeps the peak of the last second
+        onUpdate(trueAz, Math.toDegrees(Math.asin(topUp.coerceIn(-1.0, 1.0))), mode, accuracy, yaw, fieldRatio)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) { this.accuracy = accuracy }

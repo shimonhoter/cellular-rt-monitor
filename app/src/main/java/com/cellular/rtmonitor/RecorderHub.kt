@@ -41,6 +41,7 @@ object RecorderHub {
     @Volatile var lastAcc: Float? = null
     @Volatile var lastBearing: Float = Float.NaN
     @Volatile var lastSpeed: Float = -1f
+    @Volatile var lastBearingAcc: Float = Float.NaN
 
     @Synchronized
     fun store(ctx: Context): SampleStore =
@@ -116,6 +117,7 @@ object RecorderHub {
                 lastLat = loc.latitude; lastLon = loc.longitude; lastAcc = loc.accuracy
                 lastBearing = if (loc.hasBearing()) loc.bearing else Float.NaN
                 lastSpeed = if (loc.hasSpeed()) loc.speed else -1f
+                lastBearingAcc = if (android.os.Build.VERSION.SDK_INT >= 26 && loc.hasBearingAccuracy()) loc.bearingAccuracyDegrees else Float.NaN
                 locationListeners.forEach { try { it(loc.latitude, loc.longitude, loc.accuracy, lastBearing, lastSpeed) } catch (_: Exception) {} }
             }
             @Deprecated("Deprecated in Java")
