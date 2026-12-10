@@ -31,6 +31,27 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var modemController: RealModemController
     private val pollingHandler = Handler(Looper.getMainLooper())
+    private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
+    private fun pushNetworkState() {
+        if (!::webView.isInitialized) return
+        val on = tileCache.isEffectivelyOnline()
+        webView.post { webView.evaluateJavascript("window.onNetworkState && window.onNetworkState($on)", null) }
+    }
+
+    /** Tells the UI whenever connectivity changes, so it can show Online / Offline and switch map sources. */
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { pushNetworkState() }
+                override fun onLost(network: android.net.Network) { pushNetworkState() }
+                override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) { pushNetworkState() }
+            }
+            netCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
+        } catch (_: Exception) {}
+    }
     private val tileCache by lazy { TileCache(applicationContext) }
     private val SHIZUKU_CODE = 1001
     private var allowExitApp = false
@@ -92,6 +113,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    pushNetworkState()
                     updateShizukuUiState()
                 }
             }
@@ -136,6 +158,11 @@ class MainActivity : AppCompatActivity() {
 
         // The recorder (modem polling + GPS + sample store) lives in RecorderHub / the foreground service.
         // The activity only listens while it exists, so recording never depends on the UI.
+        registerNetworkCallback()
+        // the "effective" state also depends on recent tile failures, so re-check periodically
+        pollingHandler.postDelayed(object : Runnable {
+            override fun run() { pushNetworkState(); pollingHandler.postDelayed(this, 5000L) }
+        }, 5000L)
         RecorderHub.addPayloadListener(uiPayloadListener)
         RecorderHub.addLocationListener(uiLocationListener)
 
@@ -508,6 +535,9 @@ class MainActivity : AppCompatActivity() {
         fun getTileCacheStats(): String = tileCache.stats()
 
         @JavascriptInterface
+        fun isOnline(): Boolean = tileCache.isEffectivelyOnline()
+
+        @JavascriptInterface
         fun estimateTiles(south: Double, west: Double, north: Double, east: Double, zMin: Int, zMax: Int): Long =
             tileCache.tileCount(doubleArrayOf(south, west, north, east), zMin, zMax)
 
@@ -731,6 +761,7 @@ class MainActivity : AppCompatActivity() {
         Shizuku.removeBinderReceivedListener(shizukuBinderReceived)
         Shizuku.removeBinderDeadListener(shizukuBinderDead)
         pollingHandler.removeCallbacksAndMessages(null)
+        try { netCallback?.let { (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it) } } catch (_: Exception) {}
         RecorderHub.removePayloadListener(uiPayloadListener)
         RecorderHub.removeLocationListener(uiLocationListener)
     }

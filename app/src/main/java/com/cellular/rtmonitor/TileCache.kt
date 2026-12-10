@@ -72,38 +72,62 @@ class TileCache(private val ctx: Context) {
         if (kind == Kind.OSM) "https://tile.openstreetmap.org/$z/$x/$y.png"
         else "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"
 
-    /** Downloads [url] into [dest] (atomically). Returns true on success. */
-    private fun fetch(url: String, dest: File): Boolean {
+    @Volatile private var failStreak = 0
+    @Volatile private var lastFailTs = 0L
+
+    /** True when the device has a network AND recent tile requests have not been failing in a row (captive portal, dead link). */
+    fun isEffectivelyOnline(): Boolean {
+        if (!isOnline()) return false
+        return !(failStreak >= 3 && System.currentTimeMillis() - lastFailTs < 15000)
+    }
+
+    private fun noteResult(ok: Boolean) {
+        if (ok) failStreak = 0 else { failStreak++; lastFailTs = System.currentTimeMillis() }
+    }
+
+    private enum class Fetch { UPDATED, NOT_MODIFIED, FAILED }
+
+    /** Downloads [url] into [dest] (atomically). When [dest] already exists a conditional request avoids re-downloading unchanged tiles. */
+    private fun fetch(url: String, dest: File, conditional: Boolean = false): Fetch {
         var c: HttpURLConnection? = null
         return try {
             c = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000; readTimeout = 8000
                 setRequestProperty("User-Agent", UA)
+                if (conditional && dest.exists()) ifModifiedSince = dest.lastModified()
             }
-            if (c.responseCode != 200) return false
+            val code = c.responseCode
+            if (code == 304) { dest.setLastModified(System.currentTimeMillis()); noteResult(true); return Fetch.NOT_MODIFIED }
+            if (code != 200) { noteResult(false); return Fetch.FAILED }
             dest.parentFile?.mkdirs()
             val tmp = File(dest.parentFile, dest.name + ".part")
             c.inputStream.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
-            if (!tmp.renameTo(dest)) { tmp.delete(); return false }
-            true
+            if (!tmp.renameTo(dest)) { tmp.delete(); noteResult(false); return Fetch.FAILED }
+            noteResult(true)
+            Fetch.UPDATED
         } catch (e: Exception) {
             Log.w(TAG, "fetch failed $url: ${e.message}")
-            false
+            noteResult(false)
+            Fetch.FAILED
         } finally { c?.disconnect() }
     }
 
     /**
-     * Returns the tile file: the cached copy, refreshed from the network when it is stale and we are online;
-     * a missing tile is fetched when online. Null if unavailable (offline and not cached).
+     * Network first: while online every tile comes from the live server (a conditional request, so unchanged tiles are not
+     * downloaded again) and the cache is refreshed. Only when there is no network (or the server cannot be reached) the cached
+     * copy is served. Null if offline and the tile was never cached.
      */
     fun obtain(m: Match): File? {
         val f = fileFor(m.kind, m.rel)
         val have = f.exists() && f.length() > 0
-        val stale = have && m.kind.maxAgeMs != Long.MAX_VALUE && System.currentTimeMillis() - f.lastModified() > m.kind.maxAgeMs
-        if (have && !stale) return f
-        if (isOnline() && fetch(m.url, f)) {
-            if (m.kind == Kind.OSM && writes.incrementAndGet() % 200 == 0) trimOsm()
-            return f
+        // a tile fetched seconds ago is not requested again (panning back and forth)
+        if (have && System.currentTimeMillis() - f.lastModified() < 10 * 60 * 1000L) return f
+        if (isEffectivelyOnline()) {
+            val r = fetch(m.url, f, conditional = have)
+            if (r != Fetch.FAILED) {
+                if (r == Fetch.UPDATED && m.kind == Kind.OSM && writes.incrementAndGet() % 200 == 0) trimOsm()
+                return f
+            }
         }
         return if (have) f else null
     }
@@ -127,7 +151,7 @@ class TileCache(private val ctx: Context) {
             File(root, k.dir).walkTopDown().filter { it.isFile && it.name.endsWith(".png") }.forEach { n++; b += it.length() }
             o.put(k.dir, JSONObject().put("tiles", n).put("bytes", b))
         }
-        o.put("online", isOnline()).put("downloading", downloading.get())
+        o.put("online", isEffectivelyOnline()).put("downloading", downloading.get())
         return o.toString()
     }
 
@@ -173,7 +197,7 @@ class TileCache(private val ctx: Context) {
                     if (cancel.get()) return@Runnable
                     val f = fileFor(kind, "$z/$x/$y.png")
                     if (!(f.exists() && f.length() > 0)) {
-                        if (!fetch(urlFor(kind, z, x, y), f)) failed.incrementAndGet()
+                        if (fetch(urlFor(kind, z, x, y), f) == Fetch.FAILED) failed.incrementAndGet()
                         if (kind == Kind.OSM) try { Thread.sleep(120) } catch (_: InterruptedException) {}
                     }
                     val d = done.incrementAndGet()

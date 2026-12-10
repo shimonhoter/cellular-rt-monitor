@@ -219,6 +219,8 @@
     built = true;
     map = L.map(host, { zoomControl: true, preferCanvas: true, minZoom: 6, maxZoom: 19 }).setView([31.8, 35.0], 8);
     var tl = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+    // when connectivity changes, reload the tiles: live ones when back online, cached ones when offline
+    window.rtMapNetChanged = function () { try { tl.redraw(); } catch (e) {} };
     var tErr = 0, tOk = 0, lastHint = 0;
     tl.on("tileerror", function () { tErr++; });
     tl.on("tileload", function () { tOk++; });
