@@ -105,6 +105,44 @@
     updateCompassLine(); updateUserMarker();
     if (typeof showToast === "function") showToast("מצפן", compassRotate ? "המפה מסתובבת לפי כיוון ההצבעה (הקו אנכי)" : "המפה קבועה (צפון למעלה) — הקו הכתום נע על המפה לפי כיוון ההצבעה");
   }
+  /* ---------- compass calibration from a measured drive along a road ----------
+     While driving (>= 4 m/s) the GPS course is the measured travel direction relative to TRUE north. With the phone aimed forward
+     (top edge, or the back when mounted upright) the difference "GPS course - compass azimuth" is the compass error. Samples are
+     accepted only when the GPS course and the compass are both steady (a straight road), and the correction is the circular mean. */
+  var drive = { on: false, samples: [], courses: [], compass: [], prev: null, need: 15 };
+  var rad = Math.PI / 180;
+  function circMean(a) { var x = 0, y = 0; a.forEach(function (v) { x += Math.cos(v * rad); y += Math.sin(v * rad); }); return { mean: norm(Math.atan2(y, x) / rad), R: Math.hypot(x, y) / a.length }; }
+  function circStd(a) { var r = circMean(a).R; return Math.sqrt(-2 * Math.log(Math.max(r, 1e-9))) / rad; }
+  function driveStatus(txt) { var ro = $("rt-cmp-readout"); if (ro) ro.textContent = txt; var el = $("rt-map-compass"); if (el && drive.on) el.textContent = "🛣 כיול נסיעה: " + txt; }
+  function setDriveCal(on) {
+    drive.on = !!on; drive.samples = []; drive.courses = []; drive.compass = []; drive.prev = null;
+    var b = $("rt-cmp-drive"); if (b) b.classList.toggle("on", drive.on);
+    if (drive.on) {
+      if (!compassOn) setCompass(true);
+      if (typeof showToast === "function") showToast("כיול נסיעה", "סע בכביש ישר במהירות 15 קמ״ש ומעלה כשהמכשיר מכוון קדימה (קצה עליון קדימה, או גב המכשיר קדימה אם הוא זקוף)");
+      driveStatus("ממתין לנסיעה…");
+    } else { updateCompassLine(); }
+  }
+  function feedDrive(lat, lon, acc, bearingDev, speed) {
+    var now = Date.now(), prev = drive.prev; drive.prev = { lat: lat, lon: lon, t: now };
+    var d = prev && window.RtAssoc ? window.RtAssoc.dist(prev.lat, prev.lon, lat, lon) : 0, dt = prev ? (now - prev.t) / 1000 : 0;
+    var spd = (typeof speed === "number" && speed >= 0) ? speed : (dt > 0 ? d / dt : 0);
+    var course = (typeof bearingDev === "number" && !isNaN(bearingDev)) ? norm(bearingDev) : (d >= 8 ? bearingTo(prev.lat, prev.lon, lat, lon) : null);
+    if (compassRaw == null) { driveStatus("ממתין לחיישן המצפן…"); return; }
+    if (spd < 4 || course == null) { drive.courses = []; drive.compass = []; driveStatus("נסיעה איטית — " + Math.round(spd * 3.6) + " קמ״ש (נדרש 15+)"); return; }
+    drive.courses.push(course); drive.compass.push(compassRaw);
+    if (drive.courses.length > 6) { drive.courses.shift(); drive.compass.shift(); }
+    if (drive.courses.length < 4) { driveStatus("אוסף…"); return; }
+    var cs = circStd(drive.courses), ps = circStd(drive.compass);
+    if (cs > 3 || ps > 6) { driveStatus("הכביש אינו ישר / החיישן לא יציב (" + cs.toFixed(1) + "°/" + ps.toFixed(1) + "°)"); return; }   // wait for a steady stretch
+    drive.samples.push(shortest(circMean(drive.compass).mean, circMean(drive.courses).mean));
+    var n = drive.samples.length;
+    if (n < drive.need) { driveStatus(n + "/" + drive.need + " דגימות יציבות"); return; }
+    var m = circMean(drive.samples), sd = circStd(drive.samples), off = shortest(0, m.mean);
+    if (sd > 8) { drive.samples.shift(); driveStatus("פיזור גבוה (±" + sd.toFixed(1) + "°) — ממשיך לאסוף"); return; }
+    setOffset(off); setDriveCal(false);
+    if (typeof showToast === "function") showToast("כיול נסיעה הושלם", "תיקון " + (off > 0 ? "+" : "") + off.toFixed(1) + "° (±" + sd.toFixed(1) + "°, " + n + " דגימות). המצפן מכויל לצפון האמיתי לפי כיוון הנסיעה");
+  }
   function destPoint(lat, lon, az, d) {
     var R = 6371000, br = az * Math.PI / 180, la1 = lat * Math.PI / 180, lo1 = lon * Math.PI / 180, dr = d / R;
     var la2 = Math.asin(Math.sin(la1) * Math.cos(dr) + Math.cos(la1) * Math.sin(dr) * Math.cos(br));
@@ -126,6 +164,7 @@
     else compassLine.setLatLngs(pts);
     var txt = "🧭 " + Math.round(compassAz) + "° " + compassName(compassAz) + (compassMode === "back" ? " (גב המכשיר)" : "") +
       (compassOffset ? " · תיקון " + (compassOffset > 0 ? "+" : "") + compassOffset.toFixed(1) + "°" : "") + (compassAcc >= 0 && compassAcc < 2 ? " ⚠️ חיישן לא מכוייל" : "");
+    if (drive.on) return;                                  // the drive calibration shows its own progress in these labels
     if (el) el.textContent = txt;
     var pl = $("rt-cmp-readout"); if (pl) pl.textContent = Math.round(compassAz) + "° " + (compassOffset ? "(תיקון " + (compassOffset > 0 ? "+" : "") + compassOffset.toFixed(1) + "°)" : "");
   }
@@ -171,7 +210,7 @@
     updateUserMarker();
     syncMapBar();
     var cp = $("rt-cmp-panel"); if (cp) cp.style.display = compassOn ? "block" : "none";
-    if (!compassOn) calibrating = false;
+    if (!compassOn) { calibrating = false; if (drive.on) setDriveCal(false); }
   }
 
   function setAuto(on, quiet, keepZoom) {
@@ -463,6 +502,7 @@
           if (typeof showToast === "function") showToast("כיול מצפן", calibrating ? "כוון את המכשיר אל יעד ידוע (עדיף רחוק, ולא קרוב מ-150 מ׳) ולחץ עליו על המפה או על תחנה" : "הכיול בוטל");
         });
         row("rt-cmp-reset", "↺", "אפס תיקון", function () { setOffset(0); });
+        row("rt-cmp-drive", "🛣 נסיעה", "כיול לפי כיוון נסיעה מדוד (GPS) על כביש ישר", function () { setDriveCal(!drive.on); });
         var rot = row("rt-cmp-rot", "↻ סובב", "סיבוב המפה לפי כיוון ההצבעה (כבוי: המפה קבועה והקו נע עליה)", function () { setCompassRotate(!compassRotate); });
         if (compassRotate) rot.classList.add("on");
         L.DomEvent.disableClickPropagation(c);
@@ -567,6 +607,7 @@
     loc = { lat: lat, lon: lon, acc: acc, speed: speed };
     window.rtLastLocation = loc;
     updateHeading(lat, lon, bearingDev, speed);
+    if (drive.on) feedDrive(lat, lon, acc, bearingDev, speed);
     if (!map) return;
     drawUser();
     updateCompassLine();
@@ -610,6 +651,8 @@
     setCompass: setCompass,
     _compass: function () { return { on: compassOn, az: compassAz, raw: compassRaw, offset: compassOffset, rotate: compassRotate }; },
     setCompassRotate: setCompassRotate,
+    setDriveCal: setDriveCal,
+    _drive: function () { return { on: drive.on, n: drive.samples.length }; },
     obsRows: obsRows,
     openStation: function (idx) {
       var d = data(); if (!map || !d) return;
