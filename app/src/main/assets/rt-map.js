@@ -384,6 +384,11 @@
       }
     });
     antLayer = L.layerGroup().addTo(map);
+    // the map element changes height when tool panels open/close or the map is enlarged: keep Leaflet's cached size in sync
+    if (window.ResizeObserver) {
+      var rsT = null;
+      new ResizeObserver(function () { clearTimeout(rsT); rsT = setTimeout(function () { try { map.invalidateSize({ animate: false }); } catch (e) {} }, 60); }).observe(host);
+    }
 
     var d = data();
     if (d) {
