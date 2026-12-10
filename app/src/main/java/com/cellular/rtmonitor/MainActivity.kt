@@ -473,13 +473,50 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun clearSamples() { sampleStore.clear() }
 
+        // ---- range-aware variants (from/to are epoch ms, 0 = open) ----
+        @JavascriptInterface
+        fun getSampleCountR(from: Long, to: Long): Long = sampleStore.total(from, to)
+
+        @JavascriptInterface
+        fun getHoCountR(from: Long, to: Long): Long = sampleStore.hoCount(from, to)
+
+        @JavascriptInterface
+        fun getSamplesPageR(beforeId: Long, limit: Int, from: Long, to: Long): String = sampleStore.page(beforeId, limit, from, to)
+
+        @JavascriptInterface
+        fun getSamplesSinceR(afterId: Long, limit: Int, from: Long, to: Long): String = sampleStore.since(afterId, limit, from, to)
+
+        @JavascriptInterface
+        fun getSamplesChunkR(afterId: Long, limit: Int, from: Long, to: Long): String = sampleStore.chunkAsc(afterId, limit, from, to)
+
+        @JavascriptInterface
+        fun getHoPageR(beforeId: Long, limit: Int, from: Long, to: Long): String = sampleStore.hoPage(beforeId, limit, from, to)
+
+        @JavascriptInterface
+        fun copyText(text: String) {
+            runOnUiThread {
+                try {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("RT-MON", text))
+                    Toast.makeText(this@MainActivity, "הועתק", Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {}
+            }
+        }
+
         /** Permanent per-cell observation aggregates used to link modem data to physical stations. Never cleared. */
         @JavascriptInterface
         fun getCellObs(): String = sampleStore.cellObs()
 
         /** Streams ALL stored samples to Downloads as CSV or JSON; reports back via window.onExportDone. */
         @JavascriptInterface
-        fun exportSamples(format: String) {
+        fun exportSamples(format: String) { exportKind(format, "rf", 0, 0, "[]") }
+
+        /**
+         * Exports what the selected log tab shows: kind = rf | ho | sys | all, within [from]..[to] (epoch ms, 0 = open).
+         * [eventsJson] carries the in-app events (SYS / HO notes) for the sys and all kinds.
+         */
+        @JavascriptInterface
+        fun exportKind(format: String, kind: String, from: Long, to: Long, eventsJson: String) {
             val json = format == "json"
             Thread {
                 var name = ""
@@ -487,7 +524,7 @@ class MainActivity : AppCompatActivity() {
                 var err = ""
                 try {
                     val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
-                    name = "cellular_rf_$stamp." + (if (json) "json" else "csv")
+                    name = "cellular_${kind}_$stamp." + (if (json) "json" else "csv")
                     val mime = if (json) "application/json" else "text/csv"
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         val values = ContentValues().apply {
@@ -497,10 +534,10 @@ class MainActivity : AppCompatActivity() {
                         }
                         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                         if (uri == null) err = "לא ניתן ליצור קובץ" else
-                            contentResolver.openOutputStream(uri)?.use { rows = sampleStore.export(it, json) }
+                            contentResolver.openOutputStream(uri)?.use { rows = sampleStore.export(it, json, kind, from, to, try { org.json.JSONArray(eventsJson) } catch (_: Exception) { null }) }
                     } else {
                         val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                        File(dir, name).outputStream().use { rows = sampleStore.export(it, json) }
+                        File(dir, name).outputStream().use { rows = sampleStore.export(it, json, kind, from, to, try { org.json.JSONArray(eventsJson) } catch (_: Exception) { null }) }
                     }
                 } catch (e: Exception) {
                     err = e.message ?: e.javaClass.simpleName

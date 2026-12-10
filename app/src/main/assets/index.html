@@ -291,12 +291,12 @@
 
     <section id="view-logs" class="tab-view hidden flex-1 flex flex-col p-2.5 gap-2 overflow-hidden">
         <div class="bg-slate-900 border border-slate-800 rounded-lg p-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-1.5" title="הייצוא לפי הלשונית והטווח המוצגים">
                 <button onclick="exportLogs('csv')" class="px-2.5 py-1.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold">
-                    ⬇ ייצוא CSV
+                    ⬇ CSV · <span id="lbl-export-kind">הכל</span>
                 </button>
                 <button onclick="exportLogs('json')" class="px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">
-                    ⬇ ייצוא JSON
+                    ⬇ JSON
                 </button>
             </div>
             <div class="flex items-center gap-1.5">
@@ -321,7 +321,21 @@
             <button onclick="setLogFilter('SYS')" id="filter-SYS" class="log-filter-btn px-2.5 py-1 rounded bg-slate-800 text-slate-300">מערכת / מודם</button>
         </div>
 
-        
+        <div class="bg-slate-900/80 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] shrink-0 space-y-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+                <label class="text-slate-400">מ-</label>
+                <input type="datetime-local" step="1" id="log-from" dir="ltr" onchange="applyLogRange()" class="bg-slate-950 text-slate-200 border border-slate-700 rounded px-1 py-0.5 text-[11px]">
+                <label class="text-slate-400">עד</label>
+                <input type="datetime-local" step="1" id="log-to" dir="ltr" onchange="applyLogRange()" class="bg-slate-950 text-slate-200 border border-slate-700 rounded px-1 py-0.5 text-[11px]">
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+                <button onclick="setLogRangePreset(60)" class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">שעה אחרונה</button>
+                <button onclick="setLogRangePreset(0)" class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">היום</button>
+                <button onclick="resetLogFilters()" class="px-2 py-0.5 rounded bg-amber-600/20 text-amber-300 border border-amber-500/40 font-bold">↺ איפוס פילטרים</button>
+                <span id="log-range-label" class="text-[10px] text-slate-500">מוצגים כל הדיווחים</span>
+            </div>
+        </div>
+
         <div id="rt-rf-diag-bar" class="bg-slate-900/90 border border-slate-800 rounded px-2 py-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-cyan-300 shrink-0">
             <span id="rt-rf-diag-counts">RF Logs: 0 | Total: 0 | Filter: ALL</span>
             <span id="rt-rf-diag-last" class="text-slate-300 truncate">Last RF: waiting...</span>
@@ -542,7 +556,7 @@
         const MAX_HISTORY = 90;
 
         function getActiveSamples() {
-            return state.importedSamples !== null ? state.importedSamples : state.liveSamples;
+            return state.importedSamples !== null ? state.importedSamples : displayedDataset().samples;
         }
 
         function openHelpCenter() {
@@ -564,7 +578,7 @@
                 runLogAnalytics();
             } else if (tabName === 'ai') {
                 document.getElementById('ai-dataset-badge').textContent =
-                    state.importedFileName ? `קובץ מיובא: ${state.importedFileName}` : `הלוג החי (${state.liveSamples.length} דגימות)`;
+                    state.importedFileName ? `קובץ מיובא: ${state.importedFileName}` : `הנתונים המוצגים (${getActiveSamples().length} רשומות)`;
             }
         }
 
@@ -762,38 +776,62 @@
 
         /* ===================== RF sample store =====================
            Every RF sample is kept (native SQLite on the device; in-memory only when running in a plain browser).
-           The ONLY way samples are deleted is the "נקה" button (clearLogs). */
+           The ONLY way samples are deleted is the "נקה" button (clearLogs).
+           All readers accept an optional time range (from/to, epoch ms; 0 = open). */
         const RfStore = {
             COLS: ['id','ts','lat','lon','acc','rat','tech','band','plmn','pci','gnb','arfcn','tac','ta','rsrp','rsrq','sinr','rssi','tx','ho','nb'],
             mem: [], lastAdd: 0,
-            isNative() { return !!(window.AndroidModem && window.AndroidModem.getSamplesPage); },
-            count() { return this.isNative() ? Number(window.AndroidModem.getSampleCount()) : this.mem.length; },
+            isNative() { return !!(window.AndroidModem && window.AndroidModem.getSamplesPageR); },
+            inRange(ts, from, to) { return (!from || ts >= from) && (!to || ts <= to); },
             _parse(j) { try { return JSON.parse(j) || []; } catch (_e) { return []; } },
-            page(beforeId, limit) {
-                if (this.isNative()) return this._parse(window.AndroidModem.getSamplesPage(beforeId || 0, limit));
-                const src = beforeId ? this.mem.filter(r => r[0] < beforeId) : this.mem;
-                return src.slice(-limit).reverse();
+            count(from, to) {
+                from = from || 0; to = to || 0;
+                if (this.isNative()) return (from || to) ? Number(window.AndroidModem.getSampleCountR(from, to)) : Number(window.AndroidModem.getSampleCount());
+                return (from || to) ? this.mem.filter(r => this.inRange(r[1], from, to)).length : this.mem.length;
             },
-            since(afterId, limit) {
-                if (this.isNative()) return this._parse(window.AndroidModem.getSamplesSince(afterId || 0, limit));
-                return this.mem.filter(r => r[0] > afterId).slice(-limit).reverse();
+            hoCount(from, to) {
+                from = from || 0; to = to || 0;
+                if (this.isNative()) return Number(window.AndroidModem.getHoCountR(from, to));
+                return this.mem.filter(r => r[19] === 1 && this.inRange(r[1], from, to)).length;
             },
-            chunkAsc(afterId, limit) {
-                if (this.isNative()) return this._parse(window.AndroidModem.getSamplesChunk(afterId || 0, limit));
-                return this.mem.filter(r => r[0] > afterId).slice(0, limit);
+            page(beforeId, limit, from, to) {
+                if (this.isNative()) return this._parse(window.AndroidModem.getSamplesPageR(beforeId || 0, limit, from || 0, to || 0));
+                const src = this.mem.filter(r => (!beforeId || r[0] < beforeId) && this.inRange(r[1], from, to));
+                return src.slice(-limit).reverse().map(r => r.slice(0, 21));
+            },
+            since(afterId, limit, from, to) {
+                if (this.isNative()) return this._parse(window.AndroidModem.getSamplesSinceR(afterId || 0, limit, from || 0, to || 0));
+                return this.mem.filter(r => r[0] > afterId && this.inRange(r[1], from, to)).slice(-limit).reverse().map(r => r.slice(0, 21));
+            },
+            chunkAsc(afterId, limit, from, to) {
+                if (this.isNative()) return this._parse(window.AndroidModem.getSamplesChunkR(afterId || 0, limit, from || 0, to || 0));
+                return this.mem.filter(r => r[0] > afterId && this.inRange(r[1], from, to)).slice(0, limit).map(r => r.slice(0, 21));
+            },
+            /* handovers, newest first. Each row: [21 cols of the handover read ("to")] + [21 cols of the previous read ("from")] + neighbors JSON */
+            hoPage(beforeId, limit, from, to) {
+                if (this.isNative()) return this._parse(window.AndroidModem.getHoPageR(beforeId || 0, limit, from || 0, to || 0));
+                const out = [];
+                for (let i = this.mem.length - 1; i >= 0 && out.length < limit; i--) {
+                    const r = this.mem[i];
+                    if (r[19] !== 1 || (beforeId && r[0] >= beforeId) || !this.inRange(r[1], from, to)) continue;
+                    const prev = i > 0 ? this.mem[i - 1].slice(0, 21) : new Array(21).fill(null);
+                    out.push(r.slice(0, 21).concat(prev, [r[21] || null]));
+                }
+                return out;
             },
             clear() { if (this.isNative()) window.AndroidModem.clearSamples(); this.mem = []; },
             // browser fallback only (on the device Kotlin stores samples itself)
             addFallback() {
-                const now = Date.now();
-                if (this.isNative() || now - this.lastAdd < 900) return;
+                const now = Date.now(), isHo = !!state._hoNow;
+                if (this.isNative() || (!isHo && now - this.lastAdd < 900)) return;
                 this.lastAdd = now;
                 const sc = state.servingCell, rf = state.rf, loc = window.rtLastLocation || {};
                 const n = (v) => (typeof v === 'number' ? v : null);
                 const e = (v) => (v === '---' ? '' : v);
                 this.mem.push([(this.mem.length ? this.mem[this.mem.length - 1][0] : 0) + 1, now,
                     n(loc.lat), n(loc.lon), n(loc.acc), state.activeRat, e(sc.tech), e(sc.band), e(sc.plmn),
-                    n(sc.pci), n(sc.gnb), n(sc.arfcn), n(sc.tac), n(sc.ta), rf.rsrp, rf.rsrq, rf.sinr, rf.rssi, rf.txPower, 0, state.neighbors.length]);
+                    n(sc.pci), n(sc.gnb), n(sc.arfcn), n(sc.tac), n(sc.ta), rf.rsrp, rf.rsrq, rf.sinr, rf.rssi, rf.txPower, isHo ? 1 : 0, state.neighbors.length,
+                    isHo ? JSON.stringify(state.neighbors) : null]);
                 CellObs.add({ ts: now, lat: n(loc.lat), lon: n(loc.lon), tech: e(sc.tech), band: e(sc.band), plmn: e(sc.plmn), pci: n(sc.pci), gnb: n(sc.gnb), arfcn: n(sc.arfcn), ta: n(sc.ta), rsrp: rf.rsrp, rsrq: rf.rsrq, sinr: rf.sinr, rssi: rf.rssi });
             },
             obj(r) { const o = {}; this.COLS.forEach((c, i) => { o[c] = r[i]; }); return o; }
@@ -824,14 +862,24 @@
         };
         window.CellObs = CellObs;
 
+        /* ===================== log filters (category + time range) ===================== */
+        state.logRange = { from: 0, to: 0 };
+        const KIND_OF = { ALL: 'all', RF: 'rf', HO: 'ho', SYS: 'sys' };
+        const KIND_LABEL = { ALL: 'הכל', RF: 'דגימות RF', HO: 'Handover', SYS: 'מערכת / מודם' };
+        const rng = () => [state.logRange.from || 0, state.logRange.to || 0];
+
         function addLog(category, direction, title, summary) {
             const now = new Date();
             const ts = now.toTimeString().split(' ')[0];
             state.logs.unshift({ id: Date.now() + Math.random(), ts: now.getTime(), timestamp: ts, category, direction, title, summary });
             if (state.logs.length > 5000) state.logs.pop();
-            if (!document.getElementById('view-logs').classList.contains('hidden')) {
-                if ((state.logFilter || 'ALL') !== 'RF') renderLogs();
-            }
+            if (!document.getElementById('view-logs').classList.contains('hidden') && (state.logFilter || 'ALL') === 'SYS') renderLogs();
+        }
+
+        /* in-app events (SYS notes); legacy HO/RF entries from older versions are ignored: HO and RF come from the sample store */
+        function eventList() {
+            const [from, to] = rng();
+            return (state.logs || []).filter(l => l.category !== 'HO' && l.category !== 'RF' && l.ts && RfStore.inRange(l.ts, from, to));
         }
 
         const _esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -874,17 +922,150 @@
             </div>`;
         }
 
+        /* Handover card: every parameter of the live display, before (from) and after (to) the handover */
+        function hoSplit(r) { return { to: RfStore.obj(r.slice(0, 21)), from: RfStore.obj(r.slice(21, 42)), nbj: r[42] }; }
+        function hoCardHtml(r, ord) {
+            const { to, from, nbj } = hoSplit(r);
+            const v = (x) => (x === null || x === undefined || x === '' ? '' : _esc(x));
+            const n1 = (x, d) => (typeof x === 'number' ? x.toFixed(d) : '');
+            const row = (label, a, b) => `<tr><td class="py-0.5 pl-2 text-slate-400">${label}</td><td class="py-0.5 px-1 text-slate-300">${a}</td><td class="py-0.5 px-1 ${a !== b ? 'text-amber-300 font-bold' : 'text-slate-300'}">${b}</td></tr>`;
+            let nb = [];
+            try { nb = nbj ? JSON.parse(nbj) : []; } catch (_e) {}
+            const nbHtml = nb.length ? nb.map(x => `PCI ${x.pci ?? ''} · ${_esc(x.tech || '')} · ARFCN ${x.arfcn ?? ''} · ${typeof x.rsrp === 'number' ? x.rsrp + ' dBm' : ''}${typeof x.rsrp === 'number' && typeof to.rsrp === 'number' ? ' (Δ ' + (x.rsrp - to.rsrp > 0 ? '+' : '') + (x.rsrp - to.rsrp) + ')' : ''}`).join('<br>') : '';
+            const where = (to.lat != null && to.lon != null) ? `📍 ${to.lat.toFixed(5)}, ${to.lon.toFixed(5)}${to.acc != null ? ' · ±' + Math.round(to.acc) + 'מ׳' : ''}` : '📍 אין מיקום';
+            return `<div class="bg-slate-900/90 border border-cyan-500/30 rounded p-2 text-slate-200 space-y-1">
+                <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <span class="px-1.5 py-0.5 rounded font-bold ${BADGES.HO}">HO #${ord}</span>
+                    <span class="text-slate-400">דגימה #${to.id}</span>
+                    <span class="text-slate-500 font-mono">${fmtDateTime(to.ts)}</span>
+                </div>
+                <div class="text-[11px] text-slate-300">${v(to.plmn)}</div>
+                <table class="w-full text-[11px] ltr-box"><thead><tr class="text-slate-500"><th class="text-right font-normal"></th><th class="text-right font-normal">לפני (תא קודם)</th><th class="text-right font-normal">אחרי (תא חדש)</th></tr></thead><tbody>
+                    ${row('טכנולוגיה', v(from.tech), v(to.tech))}${row('Band', v(from.band), v(to.band))}${row('PCI / PSC', v(from.pci), v(to.pci))}
+                    ${row('eNB / gNB', v(from.gnb), v(to.gnb))}${row('ARFCN', v(from.arfcn), v(to.arfcn))}${row('TAC / LAC', v(from.tac), v(to.tac))}
+                    ${row('TA', v(from.ta), v(to.ta))}${row('RSRP (dBm)', n1(from.rsrp, 1), n1(to.rsrp, 1))}${row('RSRQ (dB)', n1(from.rsrq, 1), n1(to.rsrq, 1))}
+                    ${row('SINR (dB)', n1(from.sinr, 1), n1(to.sinr, 1))}${row('RSSI (dBm)', n1(from.rssi, 1), n1(to.rssi, 1))}${row('Tx הטלפון (dBm)', n1(from.tx, 0), n1(to.tx, 0))}
+                </tbody></table>
+                <div class="text-slate-500 text-[10px]">${where} · תאים שכנים: ${to.nb ?? ''}</div>
+                ${nbHtml ? `<div class="text-[10px] text-slate-400 break-all">${nbHtml}</div>` : ''}
+            </div>`;
+        }
+
+        /* ===================== streams (lazy, newest first) ===================== */
+        const PAGE = 200;
+        const streams = {};
+        function makeStream(name, impl) {
+            const st = streams[name] = Object.assign({ name, cursor: 0, newest: 0, done: false, loading: false, bound: false, container: null }, impl);
+            return st;
+        }
+        function streamAttach(st, container) {
+            st.container = container; st.cursor = 0; st.newest = 0; st.done = false; st.loading = false; st.ctx = {};
+            container.innerHTML = '';
+            streamMore(st);
+            if (!st.bound) {
+                st.bound = true;
+                container.addEventListener('scroll', () => {
+                    if (state.importedSamples !== null || (state.logFilter || 'ALL') !== st.name) return;
+                    if (container.scrollTop + container.clientHeight >= container.scrollHeight - 300) streamMore(st);
+                });
+            }
+        }
+        function streamMore(st) {
+            if (st.loading || st.done) return;
+            st.loading = true;
+            const html = st.page(st);
+            if (html) st.container.insertAdjacentHTML('beforeend', html);
+            if (!st.container.children.length) st.container.innerHTML = '<div class="text-slate-500 text-center py-6">אין רשומות להצגה (בטווח הזמן שנבחר).</div>';
+            st.loading = false;
+        }
+        function streamTop(st) {
+            const c = st.container;
+            if (!c) return;
+            if (c.querySelector(':scope > div.text-center')) { streamAttach(st, c); return; }   // was empty: reload
+            const html = st.top(st);
+            if (!html) return;
+            const keep = c.scrollTop > 40, before = c.scrollHeight;
+            c.insertAdjacentHTML('afterbegin', html);
+            if (keep) c.scrollTop += c.scrollHeight - before;
+        }
+
+        makeStream('RF', {
+            page(st) {
+                const [f, t] = rng(), rows = RfStore.page(st.cursor, PAGE, f, t);
+                if (!rows.length) { st.done = true; return ''; }
+                if (!st.newest) st.newest = rows[0][0];
+                st.cursor = rows[rows.length - 1][0];
+                if (rows.length < PAGE) st.done = true;
+                return rows.map(rfCardHtml).join('');
+            },
+            top(st) {
+                const [f, t] = rng(), rows = RfStore.since(st.newest, PAGE, f, t);
+                if (!rows.length) return '';
+                st.newest = rows[0][0];
+                return rows.map(rfCardHtml).join('');
+            }
+        });
+
+        makeStream('HO', {
+            page(st) {
+                const [f, t] = rng(), rows = RfStore.hoPage(st.cursor, PAGE, f, t);
+                if (!rows.length) { st.done = true; return ''; }
+                if (!st.newest) st.newest = rows[0][0];
+                if (!st.ord) st.ord = RfStore.hoCount(0, rows[0][1]);     // ordinal of the newest handover on this page
+                st.cursor = rows[rows.length - 1][0];
+                if (rows.length < PAGE) st.done = true;
+                return rows.map(r => hoCardHtml(r, st.ord--)).join('');
+            },
+            top(st) {
+                const [f, t] = rng(), rows = RfStore.hoPage(0, 50, f, t).filter(r => r[0] > st.newest);
+                if (!rows.length) return '';
+                st.newest = rows[0][0];
+                let ord = RfStore.hoCount(0, rows[0][1]);
+                return rows.map(r => hoCardHtml(r, ord--)).join('');
+            }
+        });
+
+        /* "all": RF samples interleaved with in-app events, by time */
+        makeStream('ALL', {
+            page(st) {
+                const [f, t] = rng(), rows = RfStore.page(st.cursor, PAGE, f, t), evs = eventList();
+                const hi = st.ctx.prevOldest === undefined ? Infinity : st.ctx.prevOldest;
+                let lo = -Infinity;
+                if (rows.length === PAGE) lo = rows[rows.length - 1][1]; else st.done = true;
+                const items = rows.map(r => ({ ts: r[1], html: rfCardHtml(r) }));
+                evs.filter(e => e.ts >= lo && e.ts < hi).forEach(e => items.push({ ts: e.ts, html: eventCardHtml(e) }));
+                if (rows.length) { if (!st.newest) st.newest = rows[0][0]; st.cursor = rows[rows.length - 1][0]; st.ctx.prevOldest = lo === -Infinity ? undefined : lo; }
+                if (!st.ctx.topTs) st.ctx.topTs = Math.max(rows.length ? rows[0][1] : 0, ...evs.map(e => e.ts), 0);
+                items.sort((a, b) => b.ts - a.ts);
+                return items.map(i => i.html).join('');
+            },
+            top(st) {
+                const [f, t] = rng(), rows = RfStore.since(st.newest, PAGE, f, t);
+                const evs = eventList().filter(e => e.ts > (st.ctx.topTs || 0));
+                if (!rows.length && !evs.length) return '';
+                if (rows.length) st.newest = rows[0][0];
+                const items = rows.map(r => ({ ts: r[1], html: rfCardHtml(r) }));
+                evs.forEach(e => items.push({ ts: e.ts, html: eventCardHtml(e) }));
+                st.ctx.topTs = Math.max(st.ctx.topTs || 0, ...items.map(i => i.ts));
+                items.sort((a, b) => b.ts - a.ts);
+                return items.map(i => i.html).join('');
+            }
+        });
+
         function updateRfDiag() {
-            const total = RfStore.count();
-            const nonRf = Array.isArray(state.logs) ? state.logs.length : 0;
+            const [f, t] = rng();
+            const total = RfStore.count(f, t);
             const c = document.getElementById('rt-rf-diag-counts');
             const fil = state.importedSamples !== null ? 'FILE' : (state.logFilter || 'ALL');
-            if (c) c.textContent = `RF Samples: ${total.toLocaleString()} | Events: ${nonRf} | Filter: ${fil}`;
+            const ranged = (f || t) ? ' · בטווח' : '';
+            if (c) c.textContent = `RF: ${total.toLocaleString()} | HO: ${RfStore.hoCount(f, t).toLocaleString()} | אירועים: ${eventList().length}${ranged} | ${fil}`;
             const last = document.getElementById('rt-rf-diag-last');
             if (last) {
-                const r = total ? RfStore.page(0, 1)[0] : null;
-                last.textContent = r ? `Last RF: ${fmtDateTime(r[1])} ${r[6] || ''} PCI:${r[9] ?? '--'}` : 'Last RF: waiting...';
+                const r = total ? RfStore.page(0, 1, f, t)[0] : null;
+                last.textContent = r ? `Last RF: ${fmtDateTime(r[1])} ${r[6] || ''} PCI:${r[9] ?? ''}` : 'Last RF: waiting...';
             }
+            const ex = document.getElementById('lbl-export-kind');
+            if (ex) ex.textContent = KIND_LABEL[state.logFilter || 'ALL'];
         }
 
         function setLogFilter(filter) {
@@ -896,72 +1077,70 @@
             renderLogs();
         }
 
-        /* ---- RF stream: newest first, older pages loaded on scroll, new rows prepended every second ---- */
-        const rfv = { newest: 0, oldest: 0, loading: false, done: false, bound: false };
-        window.rfv = rfv;
-        const RF_PAGE = 200;
-        function rfStreamReset(container) {
-            rfv.newest = 0; rfv.oldest = 0; rfv.done = false; rfv.loading = false;
-            container.innerHTML = '';
-            rfStreamMore(container);
-            if (!rfv.bound) {
-                rfv.bound = true;
-                container.addEventListener('scroll', () => {
-                    if ((state.logFilter || 'ALL') !== 'RF' || state.importedSamples !== null) return;
-                    if (container.scrollTop + container.clientHeight >= container.scrollHeight - 300) rfStreamMore(container);
-                });
-            }
+        /* ---- time range ---- */
+        function parseLocalInput(id) {
+            const v = document.getElementById(id).value;
+            if (!v) return 0;
+            const t = new Date(v).getTime();
+            return isNaN(t) ? 0 : t;
         }
-        function rfStreamMore(container) {
-            if (rfv.loading || rfv.done) return;
-            rfv.loading = true;
-            const rows = RfStore.page(rfv.oldest, RF_PAGE);
-            if (rows.length === 0) {
-                rfv.done = true;
-                if (!container.children.length) container.innerHTML = '<div class="text-slate-500 text-center py-6">עדיין אין דגימות RF.</div>';
-            } else {
-                if (!rfv.newest) rfv.newest = rows[0][0];
-                rfv.oldest = rows[rows.length - 1][0];
-                container.insertAdjacentHTML('beforeend', rows.map(rfCardHtml).join(''));
-                if (rows.length < RF_PAGE) rfv.done = true;
-            }
-            rfv.loading = false;
+        function toLocalInput(ms) {
+            if (!ms) return '';
+            const d = new Date(ms);
+            return `${d.getFullYear()}-${_pad(d.getMonth() + 1)}-${_pad(d.getDate())}T${_pad(d.getHours())}:${_pad(d.getMinutes())}:${_pad(d.getSeconds())}`;
         }
-        function rfStreamRefreshTop() {
-            const container = document.getElementById('log-stream');
-            if (!container || !rfv.newest && RfStore.count() === 0) return;
-            if (!rfv.newest) { rfStreamReset(container); return; }
-            const rows = RfStore.since(rfv.newest, RF_PAGE);
-            if (!rows.length) return;
-            rfv.newest = rows[0][0];
-            const keepScroll = container.scrollTop > 40;
-            const before = container.scrollHeight;
-            container.insertAdjacentHTML('afterbegin', rows.map(rfCardHtml).join(''));
-            if (keepScroll) container.scrollTop += container.scrollHeight - before;
+        function applyLogRange() {
+            let from = parseLocalInput('log-from'), to = parseLocalInput('log-to');
+            if (to) to += 999;                                   // inclusive of the chosen second
+            if (from && to && from > to) { const x = from; from = to - 999; to = x + 999; showToast('טווח זמן', 'ההתחלה הייתה אחרי הסוף — הוחלפו', 'warn'); }
+            state.logRange = { from, to };
+            setRangeLabel();
+            renderLogs();
         }
+        function setLogRangePreset(minutes) {
+            const now = Date.now();
+            state.logRange = { from: minutes > 0 ? now - minutes * 60000 : new Date(new Date().setHours(0, 0, 0, 0)).getTime(), to: 0 };
+            document.getElementById('log-from').value = toLocalInput(state.logRange.from);
+            document.getElementById('log-to').value = '';
+            setRangeLabel(); renderLogs();
+        }
+        function setRangeLabel() {
+            const l = document.getElementById('log-range-label'), r = state.logRange;
+            if (!l) return;
+            l.textContent = (r.from || r.to) ? `מוצג: ${r.from ? fmtDateTime(r.from) : 'מההתחלה'} ← ${r.to ? fmtDateTime(r.to) : 'עד עכשיו'}` : 'מוצגים כל הדיווחים';
+            l.className = 'text-[10px] ' + ((r.from || r.to) ? 'text-amber-300' : 'text-slate-500');
+        }
+        function resetLogFilters() {
+            state.logRange = { from: 0, to: 0 };
+            document.getElementById('log-from').value = '';
+            document.getElementById('log-to').value = '';
+            state.logFilter = 'ALL';
+            setRangeLabel();
+            setLogFilter('ALL');
+            showToast('פילטרים אופסו', 'מוצגים כל הדיווחים');
+        }
+        window.rtResetStreams = function () { Object.keys(streams).forEach(k => { streams[k].cursor = 0; streams[k].newest = 0; streams[k].done = false; streams[k].ord = 0; }); };
 
         function renderLogs() {
             const container = document.getElementById('log-stream');
             if (!container) return;
             const filter = state.logFilter || 'ALL';
             updateRfDiag();
+            setRangeLabel();
 
             if (state.importedSamples !== null) {           // imported file: in-memory preview only
                 const arr = (state.fileLogs || []).filter(l => filter === 'ALL' || l.category === filter);
                 container.innerHTML = arr.length ? arr.map(eventCardHtml).join('') : '<div class="text-slate-500 text-center py-6">אין רשומות להצגה בקטגוריה זו.</div>';
                 return;
             }
-            if (filter === 'RF') { rfStreamReset(container); return; }
-
-            let items = (Array.isArray(state.logs) ? state.logs : []).filter(l => filter === 'ALL' || l.category === filter)
-                .map(l => ({ ts: l.ts || 0, html: null, log: l }));
-            if (filter === 'ALL') {                          // events + the newest RF samples, interleaved by time
-                RfStore.page(0, 150).forEach(r => items.push({ ts: r[1], html: rfCardHtml(r) }));
-                items.sort((a, b) => b.ts - a.ts);
+            if (filter === 'SYS') {
+                const evs = eventList().sort((a, b) => b.ts - a.ts);
+                container.innerHTML = evs.length ? evs.map(eventCardHtml).join('') : '<div class="text-slate-500 text-center py-6">אין רשומות להצגה (בטווח הזמן שנבחר).</div>';
+                return;
             }
-            container.innerHTML = items.length
-                ? items.map(i => i.html || eventCardHtml(i.log)).join('')
-                : '<div class="text-slate-500 text-center py-6">אין רשומות להצגה בקטגוריה זו.</div>';
+            const st = streams[filter] || streams.ALL;
+            st.ord = 0;
+            streamAttach(st, container);
         }
 
         function clearLogs() {
@@ -971,9 +1150,10 @@
             state.liveSamples = [];
             state.history = [];
             state.sampleCount = 0;
+            state.hoCount = 0;
             RfStore.clear();
-            rfv.newest = 0; rfv.oldest = 0; rfv.done = false;
-            try { if (window.rtPersistFullStateNow) window.rtPersistFullStateNow(); } catch (_e) {}
+            window.rtResetStreams();
+            try { if (window.rtPersistFullStateNow) window.rtPersistFullStateNow(true); } catch (_e) {}
             renderLogs();
             updateLiveUI();
             showToast('נוקה', 'כל הדגימות והלוג נמחקו');
@@ -983,7 +1163,11 @@
             const v = document.getElementById('view-logs');
             if (!v || v.classList.contains('hidden')) return;
             updateRfDiag();
-            if (state.importedSamples === null && (state.logFilter || 'ALL') === 'RF') rfStreamRefreshTop();
+            if (state.importedSamples !== null) return;
+            const f = state.logFilter || 'ALL';
+            if (f === 'SYS') return;
+            const st = streams[f];
+            if (st) streamTop(st);
         }, 1000);
 
         window.onRealModemData = function(data) {
@@ -1011,10 +1195,10 @@
                 Object.assign(state.servingCell, { tech: '---', band: '---', pci: '---', gnb: '---', arfcn: '---', tac: '---', ta: null });
                 state.rf = { rsrp: null, rsrq: null, sinr: null, rssi: null, txPower: null };
                 if (sc && typeof sc === 'object') {
+                    state._hoNow = !!sc.handoverOccurred;
                     if (sc.handoverOccurred) {
                         state.hoCount = (state.hoCount || 0) + 1;
-                        const hoMsg = `PCI ${sc.previousPci ?? '--'} -> PCI ${sc.pci ?? '--'} (${sc.tech || state.activeRat} ${sc.band || ''})`;
-                        try { addLog('HO', 'HW', `[HO #${state.hoCount}] Cell Handover`, hoMsg); } catch (_e) {}
+                        const hoMsg = `PCI ${sc.previousPci ?? ''} -> PCI ${sc.pci ?? ''} (${sc.tech || state.activeRat} ${sc.band || ''})`;
                         try { showToast('מעבר תחנת בסיס (Handover)', hoMsg, 'ho'); } catch (_e) {}
                         if (state.hoBeep) rtBeep(2);
                     }
@@ -1077,6 +1261,7 @@
                 state.neighbors = Array.isArray(data.neighbors) ? data.neighbors : [];
 
                 RfStore.addFallback();
+                state._hoNow = false;
                 state.sampleCount = RfStore.count();
 
                 state.history = Array.isArray(state.history) ? state.history : [];
@@ -1265,24 +1450,62 @@
             if (err) showToast('הייצוא נכשל', err, 'warn');
             else showToast('הקובץ נשמר בהצלחה', `${rows.toLocaleString()} דגימות · Downloads/${name}`);
         };
+        /* ---- export: exactly what the selected log tab shows (category + time range) ---- */
+        const SAMPLE_HEAD = 'timestamp,local_time,epoch_ms,lat,lon,gps_acc_m,rat,tech,band,plmn,pci,gnb,arfcn,tac,ta,rsrp,rsrq,sinr,rssi,tx_power,handover,neighbors';
+        const HO_FIELDS = ['tech', 'band', 'pci', 'enb_gnb', 'arfcn', 'tac', 'ta', 'rsrp', 'rsrq', 'sinr', 'rssi', 'tx_power'];
+        const HO_IDX = [6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+        const HO_HEAD = 'ho_no,timestamp,local_time,epoch_ms,lat,lon,gps_acc_m,plmn,' + HO_FIELDS.map(f => 'from_' + f).join(',') + ',' +
+            HO_FIELDS.map(f => 'to_' + f).join(',') + ',neighbors,sample_id,neighbors_detail';
+        const csvq = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
+        const isoOf = (ts) => new Date(ts).toISOString();
+        const localOf = (ts) => { const d = new Date(ts); return `${d.getFullYear()}-${_pad(d.getMonth() + 1)}-${_pad(d.getDate())} ${_pad(d.getHours())}:${_pad(d.getMinutes())}:${_pad(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`; };
+        const sampleCsv = (r) => [isoOf(r[1]), localOf(r[1]), r[1], ...r.slice(2, 21).map(csvq)].join(',');
+        function eventsForExport() { return eventList().map(e => ({ ts: e.ts, category: e.category, direction: e.direction, title: e.title, summary: e.summary })); }
+        function nbDetail(nbj) { try { return (JSON.parse(nbj) || []).map(x => `${x.pci ?? ''}:${x.tech ?? ''}:${x.arfcn ?? ''}:${x.rsrp ?? ''}`).join('|'); } catch (_e) { return ''; } }
+
+        function buildExportFallback(kind, format, from, to) {   // browser only; on the device Kotlin streams the file
+            const evs = eventsForExport().sort((a, b) => a.ts - b.ts);
+            const lines = [], objs = [];
+            const rows = []; let after = 0;
+            if (kind !== 'sys' && kind !== 'ho') for (;;) { const ch = RfStore.chunkAsc(after, 5000, from, to); if (!ch.length) break; rows.push(...ch); after = ch[ch.length - 1][0]; }
+            if (kind === 'sys') {
+                lines.push('timestamp,local_time,epoch_ms,category,direction,title,summary');
+                evs.forEach(e => { lines.push([isoOf(e.ts), localOf(e.ts), e.ts, csvq(e.category), csvq(e.direction), csvq(e.title), csvq(e.summary)].join(',')); objs.push(e); });
+            } else if (kind === 'ho') {
+                lines.push(HO_HEAD);
+                const hos = []; let before = 0;
+                for (;;) { const ch = RfStore.hoPage(before, 2000, from, to); if (!ch.length) break; hos.push(...ch); before = ch[ch.length - 1][0]; }
+                hos.reverse().forEach((r, i) => {
+                    const t = r.slice(0, 21), f = r.slice(21, 42);
+                    lines.push([i + 1, isoOf(t[1]), localOf(t[1]), t[1], csvq(t[2]), csvq(t[3]), csvq(t[4]), csvq(t[8]),
+                        ...HO_IDX.map(k => csvq(f[k])), ...HO_IDX.map(k => csvq(t[k])), csvq(t[20]), t[0], csvq(nbDetail(r[42]))].join(','));
+                    objs.push({ ho_no: i + 1, from: RfStore.obj(f), to: RfStore.obj(t) });
+                });
+            } else {
+                lines.push(kind === 'all' ? 'type,' + SAMPLE_HEAD + ',event_category,event_direction,event_title,event_summary' : SAMPLE_HEAD);
+                let ei = 0;
+                rows.forEach(r => {
+                    if (kind === 'all') while (ei < evs.length && evs[ei].ts <= r[1]) { const e = evs[ei++]; lines.push(['SYS', isoOf(e.ts), localOf(e.ts), e.ts, ...new Array(19).fill(''), csvq(e.category), csvq(e.direction), csvq(e.title), csvq(e.summary)].join(',')); }
+                    lines.push((kind === 'all' ? 'RF,' : '') + sampleCsv(r) + (kind === 'all' ? ',,,,' : '')); objs.push(RfStore.obj(r));
+                });
+                if (kind === 'all') while (ei < evs.length) { const e = evs[ei++]; lines.push(['SYS', isoOf(e.ts), localOf(e.ts), e.ts, ...new Array(19).fill(''), csvq(e.category), csvq(e.direction), csvq(e.title), csvq(e.summary)].join(',')); }
+            }
+            return { content: format === 'json' ? JSON.stringify({ exportedAt: new Date().toISOString(), kind, rows: objs }) : '﻿' + lines.join('\n') + '\n', n: lines.length - 1 };
+        }
+
         function exportAllFromStore(format) {
-            const total = RfStore.count();
-            if (total === 0) { showToast('אין נתונים לייצוא', 'עדיין לא נאספו דגימות.', 'warn'); return; }
-            if (RfStore.isNative()) {
-                showToast('מייצא...', `${total.toLocaleString()} דגימות`);
-                window.AndroidModem.exportSamples(format);
+            const f = state.logFilter || 'ALL', kind = KIND_OF[f], [from, to] = rng();
+            const n = kind === 'sys' ? eventList().length : kind === 'ho' ? RfStore.hoCount(from, to) : RfStore.count(from, to) + (kind === 'all' ? eventList().length : 0);
+            if (n === 0) { showToast('אין נתונים לייצוא', `אין רשומות ב"${KIND_LABEL[f]}" בטווח המוצג.`, 'warn'); return; }
+            if (window.AndroidModem && window.AndroidModem.exportKind) {
+                showToast('מייצא...', `${KIND_LABEL[f]} · ${n.toLocaleString()} רשומות`);
+                window.AndroidModem.exportKind(format, kind, from, to, JSON.stringify(eventsForExport()));
                 return;
             }
-            const rows = []; let after = 0;
-            for (;;) { const ch = RfStore.chunkAsc(after, 5000); if (!ch.length) break; rows.push(...ch); after = ch[ch.length - 1][0]; }
-            const csvq = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : v);
-            const content = format === 'json'
-                ? JSON.stringify({ exportedAt: new Date().toISOString(), samples: rows.map(r => RfStore.obj(r)) })
-                : ['timestamp,epoch_ms,lat,lon,gps_acc_m,rat,tech,band,plmn,pci,gnb,arfcn,tac,ta,rsrp,rsrq,sinr,rssi,tx_power,handover,neighbors']
-                    .concat(rows.map(r => [new Date(r[1]).toISOString(), r[1], ...r.slice(2).map(csvq)].join(','))).join('\n');
+            const out = buildExportFallback(kind, format, from, to);
             const a = document.createElement('a');
-            a.href = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
-            a.download = `cellular_rf_${Date.now()}.${format === 'json' ? 'json' : 'csv'}`;
+            a.href = URL.createObjectURL(new Blob([out.content], { type: 'text/plain;charset=utf-8' }));
+            a.download = `cellular_${kind}_${Date.now()}.${format === 'json' ? 'json' : 'csv'}`;
             a.click();
         }
         function exportLogs(format) {
@@ -1390,6 +1613,27 @@
             showToast('חזרה לנתונים חיים', 'הניתוח והלוג מציגים כעת את נתוני המכשיר בזמן אמת.');
         }
 
+        /* The dataset the log tab currently shows (category + time range): the ONLY input of the graphs / AI analysis. */
+        let _dsCache = null;
+        function displayedDataset() {
+            const f = state.logFilter || 'ALL', [from, to] = rng();
+            const key = [f, from, to, RfStore.count(0, 0), RfStore.hoCount(0, 0), eventList().length].join('|');
+            if (_dsCache && _dsCache.key === key) return _dsCache;
+            const toS = (o) => ({ timestamp: new Date(o.ts).toISOString(), ts: o.ts, rat: o.rat, tech: o.tech, band: o.band, plmn: o.plmn, cell_id: o.pci, gnb: o.gnb,
+                arfcn: o.arfcn, tac: o.tac, rsrp: o.rsrp, rsrq: o.rsrq, sinr: o.sinr, rssi: o.rssi, tx_power: o.tx, ho: !!o.ho });
+            const ds = { key, filter: f, from, to, samples: [], hoCount: 0, events: eventList().length };
+            if (f === 'HO') {
+                let before = 0;
+                for (;;) { const ch = RfStore.hoPage(before, 2000, from, to); if (!ch.length) break; ds.samples.push(...ch.map(r => toS(RfStore.obj(r.slice(0, 21))))); before = ch[ch.length - 1][0]; }
+                ds.samples.reverse(); ds.hoCount = ds.samples.length;
+            } else if (f !== 'SYS') {
+                let after = 0;
+                for (;;) { const ch = RfStore.chunkAsc(after, 5000, from, to); if (!ch.length) break; ch.forEach(r => ds.samples.push(toS(RfStore.obj(r)))); after = ch[ch.length - 1][0]; }
+                ds.hoCount = RfStore.hoCount(from, to);
+            }
+            return (_dsCache = ds);
+        }
+
         function computeLogSummary() {
             const samples = getActiveSamples();
             if (!samples || samples.length === 0) return null;
@@ -1433,7 +1677,7 @@
                 avgRsrp, minRsrp, maxRsrp,
                 avgSinr, minSinr, maxSinr,
                 avgRsrq: avg(rsrqs),
-                hoTransitions,
+                hoTransitions: state.importedSamples === null ? displayedDataset().hoCount : hoTransitions,
                 uniqueCells: Object.keys(cellCounts).length,
                 cellCounts,
                 ratCounts,
@@ -1444,12 +1688,16 @@
 
         function runLogAnalytics() {
             const stats = computeLogSummary();
+            const ds = state.importedSamples === null ? displayedDataset() : null;
+            const rangeTxt = ds && (ds.from || ds.to) ? `${ds.from ? fmtDateTime(ds.from) : 'מההתחלה'} ← ${ds.to ? fmtDateTime(ds.to) : 'עד עכשיו'}` : 'כל הזמן';
             document.getElementById('analytics-subtitle').textContent = state.importedFileName
                 ? `מנתח קובץ: ${state.importedFileName}`
-                : `מנתח הקלטה חיה (${state.liveSamples.length} דגימות)`;
+                : `מנתח רק את הנתונים המוצגים בלשונית הלוג: ${KIND_LABEL[ds.filter]} · ${rangeTxt} · ${ds.samples.length.toLocaleString()} רשומות`;
 
             if (!stats) {
-                document.getElementById('analytics-conclusions').innerHTML = '<li>אין עדיין מספיק דגימות. המתן מספר שניות לקליטה מהמכשיר או טען קובץ בלשונית הלוג.</li>';
+                document.getElementById('analytics-conclusions').innerHTML = (ds && ds.filter === 'SYS')
+                    ? '<li>הקטגוריה המוצגת (מערכת / מודם) אינה כוללת נתוני קליטה. בחר "הכל", "דגימות RF" או "Handover" בלשונית הלוג.</li>'
+                    : '<li>אין נתונים בקטגוריה ובטווח הזמן המוצגים. שנה או אפס את הפילטרים בלשונית הלוג.</li>';
                 return;
             }
 
@@ -1934,7 +2182,7 @@ if (window.__rtStableV41) return;
       lastSig = sig;
       b.saveStateToDevice(JSON.stringify({
         savedAt: new Date().toISOString(),
-        logs: st.logs.filter(function (l) { return l.category !== "RF"; }).slice(0, 5000),
+        logs: st.logs.filter(function (l) { return l.category !== "RF" && l.category !== "HO"; }).slice(0, 5000),
         hoCount: st.hoCount
       }));
       return true;
@@ -1961,7 +2209,7 @@ if (window.__rtStableV41) return;
   window.rtResync = function () {
     try {
       seedFromStore(true);
-      if (window.rfv) { window.rfv.newest = 0; window.rfv.oldest = 0; window.rfv.done = false; }
+      if (window.rtResetStreams) window.rtResetStreams();
       var v = document.getElementById("view-logs");
       if (v && !v.classList.contains("hidden")) renderLogs();
       if (typeof updateLiveUI === "function") updateLiveUI();
@@ -1978,7 +2226,7 @@ if (window.__rtStableV41) return;
         var raw = b.loadStateFromDevice();
         if (raw) {
           var d = JSON.parse(raw);
-          if (Array.isArray(d.logs) && !st.logs.length) st.logs = d.logs.filter(function (l) { return l.category !== "RF"; });
+          if (Array.isArray(d.logs) && !st.logs.length) st.logs = d.logs.filter(function (l) { return l.category !== "RF" && l.category !== "HO"; });
           st.hoCount = Math.max(st.hoCount || 0, d.hoCount || 0);
         }
       }
