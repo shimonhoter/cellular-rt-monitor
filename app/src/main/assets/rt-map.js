@@ -49,6 +49,8 @@
     }
   }
   /* ---- compass mode: the phone's pointing direction (top edge / back when upright) drives the map orientation + a pointer line ---- */
+  var compassOffset = 0, compassRaw = null, calibrating = false;
+  try { compassOffset = parseFloat(localStorage.getItem("rt_compass_offset")) || 0; } catch (e) {}
   var compassOn = false, compassAz = null, compassTilt = null, compassMode = "", compassAcc = -1, compassLine = null, lastCompassCenter = 0, devHandler = null;
   var COMPASS_NAMES = ["צפון", "צפון-צפון-מזרח", "צפון-מזרח", "מזרח-צפון-מזרח", "מזרח", "מזרח-דרום-מזרח", "דרום-מזרח", "דרום-דרום-מזרח", "דרום", "דרום-דרום-מערב", "דרום-מערב", "מערב-דרום-מערב", "מערב", "מערב-צפון-מערב", "צפון-מערב", "צפון-צפון-מערב"];
   var compassName = function (a) { return COMPASS_NAMES[Math.round(a / 22.5) % 16]; };
@@ -72,6 +74,26 @@
     var set = function (id, on) { var e = $(id); if (e) e.classList.toggle("on", !!on); };
     set("rt-mb-compass", compassOn); set("rt-mb-auto", autoCenter); set("rt-mb-full", document.body.classList.contains("rt-fullmap"));
   }
+  function bearingTo(lat1, lon1, lat2, lon2) {
+    var r = Math.PI / 180, y = Math.sin((lon2 - lon1) * r) * Math.cos(lat2 * r),
+        x = Math.cos(lat1 * r) * Math.sin(lat2 * r) - Math.sin(lat1 * r) * Math.cos(lat2 * r) * Math.cos((lon2 - lon1) * r);
+    return norm(Math.atan2(y, x) * 180 / Math.PI);
+  }
+  function setOffset(v) {
+    compassOffset = Math.max(-180, Math.min(180, v));
+    try { localStorage.setItem("rt_compass_offset", String(compassOffset)); } catch (e) {}
+    if (compassRaw != null) { compassAz = norm(compassRaw + compassOffset); applyOrientation(); updateCompassLine(); updateUserMarker(); }
+  }
+  /** calibrate: the user points the phone at a known target and taps it on the map; the difference becomes a permanent correction */
+  function finishCalibration(lat, lon) {
+    calibrating = false; var b = $("rt-cmp-cal"); if (b) b.classList.remove("on");
+    if (!loc || compassRaw == null) { if (typeof showToast === "function") showToast("כיול מצפן", "אין מיקום או קריאת חיישן", "warn"); return; }
+    var target = bearingTo(loc.lat, loc.lon, lat, lon), off = shortest(compassRaw, target);
+    setOffset(off);
+    var d = window.RtAssoc ? Math.round(window.RtAssoc.dist(loc.lat, loc.lon, lat, lon)) : 0;
+    if (typeof showToast === "function") showToast("כיול מצפן", "תיקון " + (off > 0 ? "+" : "") + off.toFixed(1) + "° נשמר" + (d && d < 150 ? " — היעד קרוב (" + d + " מ׳), שגיאת GPS עלולה להשפיע; עדיף יעד רחוק" : ""));
+  }
+  window.rtCompassCalPick = function (lat, lon) { if (!calibrating) return false; finishCalibration(lat, lon); return true; };
   function destPoint(lat, lon, az, d) {
     var R = 6371000, br = az * Math.PI / 180, la1 = lat * Math.PI / 180, lo1 = lon * Math.PI / 180, dr = d / R;
     var la2 = Math.asin(Math.sin(la1) * Math.cos(dr) + Math.cos(la1) * Math.sin(dr) * Math.cos(br));
@@ -91,10 +113,14 @@
     var len = Math.min(600000, Math.max(300, diag * 1.3)), end = destPoint(loc.lat, loc.lon, compassAz, len), pts = [[loc.lat, loc.lon], end];
     if (!compassLine) compassLine = L.polyline(pts, { color: "#f59e0b", weight: 3, opacity: 0.95, dashArray: "12 7", interactive: false }).addTo(map);
     else compassLine.setLatLngs(pts);
-    if (el) el.textContent = "🧭 " + Math.round(compassAz) + "° " + compassName(compassAz) + (compassMode === "back" ? " (גב המכשיר)" : "") + (compassAcc >= 0 && compassAcc < 2 ? " ⚠️ כייל חיישן" : "");
+    var txt = "🧭 " + Math.round(compassAz) + "° " + compassName(compassAz) + (compassMode === "back" ? " (גב המכשיר)" : "") +
+      (compassOffset ? " · תיקון " + (compassOffset > 0 ? "+" : "") + compassOffset.toFixed(1) + "°" : "") + (compassAcc >= 0 && compassAcc < 2 ? " ⚠️ חיישן לא מכוייל" : "");
+    if (el) el.textContent = txt;
+    var pl = $("rt-cmp-readout"); if (pl) pl.textContent = Math.round(compassAz) + "° " + (compassOffset ? "(תיקון " + (compassOffset > 0 ? "+" : "") + compassOffset.toFixed(1) + "°)" : "");
   }
   window.onCompass = function (az, tilt, mode, acc) {
-    compassAz = norm(az); compassTilt = tilt; compassMode = mode || ""; compassAcc = typeof acc === "number" ? acc : -1;
+    compassRaw = norm(az); compassAz = norm(az + compassOffset);          // sensor azimuth + the user's calibration correction
+    compassTilt = tilt; compassMode = mode || ""; compassAcc = typeof acc === "number" ? acc : -1;
     if (!compassOn) return;
     applyOrientation(); updateCompassLine(); updateUserMarker();
     if (autoCenter && Date.now() - lastCompassCenter > 250) { lastCompassCenter = Date.now(); centerOnUser(false); }
@@ -132,6 +158,8 @@
     }
     updateUserMarker();
     syncMapBar();
+    var cp = $("rt-cmp-panel"); if (cp) cp.style.display = compassOn ? "block" : "none";
+    if (!compassOn) calibrating = false;
   }
 
   function setAuto(on, quiet, keepZoom) {
@@ -280,6 +308,7 @@
       m.on("click", function () {
         window.__rtStationClickAt = Date.now();
         var rw = d.rows[idx];
+        if (window.rtCompassCalPick && window.rtCompassCalPick(rw[0], rw[1])) { setTimeout(function () { map.closePopup(); }, 0); return; }
         if (window.rtLinkStationPick && window.rtLinkStationPick(rw[0], rw[1], d.companies[rw[2]] + " · " + [rw[4], rw[5]].filter(Boolean).join(", "))) setTimeout(function () { map.closePopup(); }, 0);
       });
       m.on("popupopen", function () { openIdx = idx; });
@@ -407,6 +436,26 @@
       }
     });
     new Bar().addTo(map);
+    // compass calibration panel (visible only while the compass is on)
+    var Cmp = L.Control.extend({
+      options: { position: "bottomleft" },
+      onAdd: function () {
+        var c = L.DomUtil.create("div", "leaflet-bar rt-mapbar rt-cmpbar"); c.id = "rt-cmp-panel"; c.style.display = "none";
+        var row = function (id, txt, title, fn) { var a = L.DomUtil.create("a", "", c); a.id = id; a.href = "#"; a.title = title; a.textContent = txt; L.DomEvent.on(a, "click", function (e) { L.DomEvent.stop(e); fn(); }); return a; };
+        var ro = L.DomUtil.create("span", "", c); ro.id = "rt-cmp-readout"; ro.className = "rt-cmp-readout";
+        row("rt-cmp-minus", "−1°", "תיקון −1°", function () { setOffset(compassOffset - 1); });
+        row("rt-cmp-plus", "+1°", "תיקון +1°", function () { setOffset(compassOffset + 1); });
+        row("rt-cmp-cal", "🎯 כייל", "כייל: כוון את המכשיר ליעד ידוע ולחץ עליו במפה", function () {
+          calibrating = !calibrating; var a = $("rt-cmp-cal"); if (a) a.classList.toggle("on", calibrating);
+          if (typeof showToast === "function") showToast("כיול מצפן", calibrating ? "כוון את המכשיר אל יעד ידוע (עדיף רחוק, ולא קרוב מ-150 מ׳) ולחץ עליו על המפה או על תחנה" : "הכיול בוטל");
+        });
+        row("rt-cmp-reset", "↺", "אפס תיקון", function () { setOffset(0); });
+        L.DomEvent.disableClickPropagation(c);
+        return c;
+      }
+    });
+    new Cmp().addTo(map);
+    map.on("click", function (e) { if (calibrating && Date.now() - (window.__rtStationClickAt || 0) > 100) finishCalibration(e.latlng.lat, e.latlng.lng); });
     if (window.ResizeObserver) {
       var rsT = null;
       new ResizeObserver(function () { clearTimeout(rsT); rsT = setTimeout(function () { try { map.invalidateSize({ animate: false }); } catch (e) {} }, 60); }).observe(host);
@@ -539,7 +588,7 @@
   window.rtMap = {
     toggleFull: toggleFull,
     setCompass: setCompass,
-    _compass: function () { return { on: compassOn, az: compassAz }; },
+    _compass: function () { return { on: compassOn, az: compassAz, raw: compassRaw, offset: compassOffset }; },
     obsRows: obsRows,
     openStation: function (idx) {
       var d = data(); if (!map || !d) return;
