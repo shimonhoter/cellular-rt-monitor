@@ -116,9 +116,9 @@
   }
   /* ---------- automatic compass calibration from straight stretches of a drive ----------
      While the mode is on, every stretch of road that is straight enough is used to calibrate the compass by itself:
-       - a run of GPS fixes starts at a point P0 and grows; a run is "straight" when no fix lies farther from the line P0->Pn
-         than  |P0Pn| * tan(0.5 deg)  (i.e. the whole run deviates by at most half a degree as seen from the start point);
-       - from a straight run of at least DRIVE_MIN_LEN metres the travel direction is the bearing P0->Pn (true north, measured
+       - a run of GPS fixes starts at a point P0 and grows; a run is "straight" when the standard deviation sigma of the fixes'
+         perpendicular distances from the least-squares line through them satisfies atan(sigma / L) <= 0.5 deg (L = run length);
+       - from a straight run of at least DRIVE_MIN_LEN metres the travel direction is the bearing of that fitted line (true north, measured
          on the road itself); the compass error is that bearing minus the circular mean of the compass readings of the run;
        - the correction is a weighted circular mean of the latest accepted runs (outliers discarded) and is applied at once. */
   var DRIVE_MAX_ANG = 0.5, DRIVE_MIN_LEN = 200, DRIVE_MIN_SPEED = 4, DRIVE_MAX_ACC = 20;
@@ -139,12 +139,20 @@
     } else { updateCompassLine(); }
   }
   var xy = function (o, p) { var k = 111320; return [(p.lon - o.lon) * k * Math.cos(o.lat * rad), (p.lat - o.lat) * k]; };
-  /** lateral distance of every fix from the straight line P0->Pn, and the maximum allowed for this run length */
+  /** Straight-line fit of the run (total least squares through all fixes). sigma = standard deviation of the fixes' perpendicular
+      distances from the fitted line; the angular deviation is atan(sigma / L) and must stay <= DRIVE_MAX_ANG. */
   function runShape(pts) {
-    var o = pts[0], e = xy(o, pts[pts.length - 1]), L = Math.hypot(e[0], e[1]), maxLat = 0;
-    if (L < 1) return { L: 0, maxLat: 0, tol: 0 };
-    for (var i = 1; i < pts.length - 1; i++) { var q = xy(o, pts[i]); maxLat = Math.max(maxLat, Math.abs(e[0] * q[1] - e[1] * q[0]) / L); }
-    return { L: L, maxLat: maxLat, tol: L * Math.tan(DRIVE_MAX_ANG * rad), angle: Math.atan2(maxLat, L) / rad };
+    var n = pts.length, o = pts[0], P = pts.map(function (q) { return xy(o, q); });
+    if (n < 3) return { L: 0, sigma: 0, tol: 0, angle: 0, course: 0 };
+    var mx = 0, my = 0, i; for (i = 0; i < n; i++) { mx += P[i][0]; my += P[i][1]; } mx /= n; my /= n;
+    var sxx = 0, syy = 0, sxy = 0; for (i = 0; i < n; i++) { var dx = P[i][0] - mx, dy = P[i][1] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+    var th = 0.5 * Math.atan2(2 * sxy, sxx - syy), ux = Math.cos(th), uy = Math.sin(th);                 // principal axis (east, north)
+    var last = P[n - 1]; if (ux * last[0] + uy * last[1] < 0) { ux = -ux; uy = -uy; }                    // oriented along the travel direction
+    var tmin = 1e9, tmax = -1e9, ss = 0;
+    for (i = 0; i < n; i++) { var t = (P[i][0] - mx) * ux + (P[i][1] - my) * uy, d = -(P[i][0] - mx) * uy + (P[i][1] - my) * ux; tmin = Math.min(tmin, t); tmax = Math.max(tmax, t); ss += d * d; }
+    var L = tmax - tmin, sigma = Math.sqrt(ss / n);
+    if (L < 1) return { L: 0, sigma: 0, tol: 0, angle: 0, course: 0 };
+    return { L: L, sigma: sigma, tol: L * Math.tan(DRIVE_MAX_ANG * rad), angle: Math.atan2(sigma, L) / rad, course: norm(Math.atan2(ux, uy) / rad) };
   }
   function acceptRun(E, L, sd) {
     if (drive.runs.length >= 2) {                                                                   // an established estimate exists: a run far from it is an outlier
@@ -177,14 +185,14 @@
     var sh = runShape(drive.pts);
     if (sh.L >= DRIVE_MIN_LEN) {
       // drop the oldest fixes until the run is straight again (a bend at the start must not spoil the run)
-      while (drive.pts.length > 3 && sh.L >= DRIVE_MIN_LEN && sh.maxLat > sh.tol) { drive.pts.shift(); drive.comp.shift(); sh = runShape(drive.pts); }
+      while (drive.pts.length > 3 && sh.L >= DRIVE_MIN_LEN && sh.sigma > sh.tol) { drive.pts.shift(); drive.comp.shift(); sh = runShape(drive.pts); }
     }
     if (sh.L < DRIVE_MIN_LEN) { driveStatus("קטע ישר " + Math.round(sh.L) + "/" + DRIVE_MIN_LEN + " מ׳"); return; }
     var dur = (drive.pts[drive.pts.length - 1].t - drive.pts[0].t) / 1000;
     if (dur < 15 || drive.pts.length < 10) { driveStatus("קטע ישר " + Math.round(sh.L) + " מ׳ · אוסף…"); return; }
     var cs = circStd(drive.comp);
     if (cs > 6) { driveStatus("החיישן לא יציב בקטע (±" + cs.toFixed(1) + "°)"); drive.pts = [drive.pts[drive.pts.length - 1]]; drive.comp = []; return; }
-    var o = drive.pts[0], e = xy(o, drive.pts[drive.pts.length - 1]), course = norm(Math.atan2(e[0], e[1]) / rad);    // travel direction measured on the road
+    var course = sh.course;                                                                        // travel direction = fitted line, measured on the road
     var E = shortest(circMean(drive.comp).mean, course);
     acceptRun(E, sh.L, cs);
     drive.pts = [drive.pts[drive.pts.length - 1]]; drive.comp = [];                                  // the next run starts here
