@@ -222,7 +222,27 @@
     if (typeof L === "undefined") { host.innerHTML = '<div style="padding:12px;color:#94a3b8">ספריית המפה לא נטענה</div>'; return; }
     built = true;
     map = L.map(host, { zoomControl: true, preferCanvas: true, minZoom: 6, maxZoom: 19 }).setView([31.8, 35.0], 8);
-    var tl = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+    // base map sources: OpenStreetMap first, CARTO as an automatic fallback when OSM refuses the requests
+    var SOURCES = {
+      osm: { url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", attr: "© OpenStreetMap" },
+      carto: { url: "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png", attr: "© OpenStreetMap © CARTO" }
+    };
+    var srcId = "osm";
+    try { srcId = localStorage.getItem("rt_map_source") === "carto" ? "carto" : "osm"; } catch (e) {}
+    var tl = L.tileLayer(SOURCES[srcId].url, { maxZoom: 19, attribution: SOURCES[srcId].attr }).addTo(map);
+    window.rtMapSource = function () { return srcId; };
+    function setSource(id, auto) {
+      if (!SOURCES[id] || id === srcId) return;
+      srcId = id;
+      try { localStorage.setItem("rt_map_source", id); } catch (e) {}
+      tl.setUrl(SOURCES[id].url);
+      map.attributionControl.removeAttribution(SOURCES[id === "osm" ? "carto" : "osm"].attr);
+      map.attributionControl.addAttribution(SOURCES[id].attr);
+      var sel = $("rt-map-source"); if (sel) sel.value = id;
+      if (auto && typeof showToast === "function") showToast("מפה", "מקור המפה הוחלף אוטומטית ל-CARTO (OpenStreetMap לא זמין)", "warn");
+    }
+    var selSrc = $("rt-map-source");
+    if (selSrc) { selSrc.value = srcId; selSrc.addEventListener("change", function () { setSource(selSrc.value, false); }); }
     // when connectivity changes, reload the tiles: live ones when back online, cached ones when offline
     window.rtMapNetChanged = function () { try { tl.redraw(); } catch (e) {} };
     var tErr = 0, tOk = 0, lastHint = 0;
@@ -230,6 +250,8 @@
     tl.on("tileload", function () { tOk++; });
     tl.on("loading", function () { tErr = 0; tOk = 0; });
     tl.on("load", function () {
+      var online = window.state && window.state.online !== false;
+      if (tErr >= 4 && tOk === 0 && online && srcId === "osm") { setSource("carto", true); return; }   // OSM refused: switch source
       if (tErr >= 4 && tOk === 0 && Date.now() - lastHint > 60000) {
         lastHint = Date.now();
         if (typeof showToast === "function") showToast("מפה", "אין אריחי מפה שמורים לאזור (אופליין). הורד אזור ב-📥 אופליין כשיש רשת.", "warn");

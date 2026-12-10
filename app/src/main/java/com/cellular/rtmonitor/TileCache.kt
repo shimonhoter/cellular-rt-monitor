@@ -21,14 +21,19 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class TileCache(private val ctx: Context) {
 
-    enum class Kind(val dir: String, val maxAgeMs: Long) {
-        OSM("osm", 14L * 24 * 3600 * 1000),   // street map changes: refresh after 14 days when online
-        DEM("dem", Long.MAX_VALUE)            // terrain does not change
+    enum class Kind(val dir: String) {
+        OSM("osm2"),      // "osm2": the first-generation cache was poisoned with "Access blocked" images and is discarded
+        CARTO("carto"),   // fallback street map used when OSM refuses the request
+        DEM("dem")        // terrain
     }
 
     companion object {
         private const val TAG = "TileCache"
-        private const val UA = "RT-MON/4.2 (Android cellular monitor; offline tile cache)"
+        /**
+         * OpenStreetMap services require an HTTP User-Agent that identifies the application, and they answer unidentified or
+         * blocked clients with a "Access blocked" image (HTTP 200!). A package-style identifier is accepted.
+         */
+        const val UA = "com.cellular.rtmonitor/4.2 (Android)"
         private const val OSM_MAX_BYTES = 300L * 1024 * 1024
         val ISRAEL = doubleArrayOf(29.45, 34.2, 33.35, 35.95)   // south, west, north, east
 
@@ -42,6 +47,8 @@ class TileCache(private val ctx: Context) {
     }
 
     private val root = File(ctx.filesDir, "tiles")
+
+    init { try { File(root, "osm").deleteRecursively() } catch (_: Exception) {} }   // legacy, possibly poisoned cache
     private val writes = AtomicInteger(0)
 
     class Match(val kind: Kind, val z: Int, val x: Int, val y: Int, val url: String) {
@@ -54,6 +61,8 @@ class TileCache(private val ctx: Context) {
         return try {
             if (host == "tile.openstreetmap.org" && seg.size == 3 && seg[2].endsWith(".png")) {
                 Match(Kind.OSM, seg[0].toInt(), seg[1].toInt(), seg[2].removeSuffix(".png").toInt(), uri.toString())
+            } else if (host.endsWith(".basemaps.cartocdn.com") && seg.size == 5 && seg[0] == "rastertiles" && seg[1] == "voyager" && seg[4].endsWith(".png")) {
+                Match(Kind.CARTO, seg[2].toInt(), seg[3].toInt(), seg[4].removeSuffix(".png").toInt(), uri.toString())
             } else if (host == "s3.amazonaws.com" && seg.size == 6 && seg[0] == "elevation-tiles-prod" && seg[1] == "terrarium" && seg[5].endsWith(".png")) {
                 Match(Kind.DEM, seg[2].toInt(), seg[3].toInt(), seg[4].toInt(), uri.toString())
             } else null
@@ -69,8 +78,11 @@ class TileCache(private val ctx: Context) {
     } catch (_: Exception) { true }
 
     private fun urlFor(kind: Kind, z: Int, x: Int, y: Int) =
-        if (kind == Kind.OSM) "https://tile.openstreetmap.org/$z/$x/$y.png"
-        else "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"
+        when (kind) {
+            Kind.OSM -> "https://tile.openstreetmap.org/$z/$x/$y.png"
+            Kind.CARTO -> "https://a.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png"
+            Kind.DEM -> "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"
+        }
 
     @Volatile private var failStreak = 0
     @Volatile private var lastFailTs = 0L
@@ -99,6 +111,10 @@ class TileCache(private val ctx: Context) {
             val code = c.responseCode
             if (code == 304) { dest.setLastModified(System.currentTimeMillis()); noteResult(true); return Fetch.NOT_MODIFIED }
             if (code != 200) { noteResult(false); return Fetch.FAILED }
+            // OSM answers refused clients with HTTP 200 plus an "Access blocked" picture: never accept or cache that
+            if (c.getHeaderField("X-Blocked") != null) { Log.w(TAG, "blocked by tile server: ${c.getHeaderField("X-Blocked")}"); noteResult(false); return Fetch.FAILED }
+            val ctype = c.contentType ?: ""
+            if (!ctype.startsWith("image/")) { noteResult(false); return Fetch.FAILED }
             dest.parentFile?.mkdirs()
             val tmp = File(dest.parentFile, dest.name + ".part")
             c.inputStream.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
@@ -125,7 +141,7 @@ class TileCache(private val ctx: Context) {
         if (isEffectivelyOnline()) {
             val r = fetch(m.url, f, conditional = have)
             if (r != Fetch.FAILED) {
-                if (r == Fetch.UPDATED && m.kind == Kind.OSM && writes.incrementAndGet() % 200 == 0) trimOsm()
+                if (r == Fetch.UPDATED && m.kind != Kind.DEM && writes.incrementAndGet() % 200 == 0) trimOsm()
                 return f
             }
         }
@@ -134,7 +150,7 @@ class TileCache(private val ctx: Context) {
 
     private fun trimOsm() {
         try {
-            val files = File(root, Kind.OSM.dir).walkTopDown().filter { it.isFile }.toList()
+            val files = listOf(Kind.OSM, Kind.CARTO).flatMap { File(root, it.dir).walkTopDown().filter { f -> f.isFile }.toList() }
             var total = files.sumOf { it.length() }
             if (total <= OSM_MAX_BYTES) return
             for (f in files.sortedBy { it.lastModified() }) {
@@ -149,7 +165,7 @@ class TileCache(private val ctx: Context) {
         for (k in Kind.values()) {
             var n = 0L; var b = 0L
             File(root, k.dir).walkTopDown().filter { it.isFile && it.name.endsWith(".png") }.forEach { n++; b += it.length() }
-            o.put(k.dir, JSONObject().put("tiles", n).put("bytes", b))
+            o.put(k.name.lowercase(), JSONObject().put("tiles", n).put("bytes", b))
         }
         o.put("online", isEffectivelyOnline()).put("downloading", downloading.get())
         return o.toString()
@@ -180,7 +196,7 @@ class TileCache(private val ctx: Context) {
         if (!isOnline()) return "אין חיבור לרשת — ההורדה דורשת אינטרנט"
         if (downloading.get()) return "הורדה אחרת כבר פעילה"
         val total = tileCount(b, zMin, zMax)
-        val cap = if (kind == Kind.OSM) 1500L else 6000L
+        val cap = if (kind != Kind.DEM) 800L else 6000L
         if (total > cap) return "האזור גדול מדי ($total אריחים, מקסימום $cap) — הקטן את האזור או את טווח הזום"
         downloading.set(true); cancel.set(false)
         val jobs = ArrayList<Triple<Int, Int, Int>>()
@@ -188,7 +204,7 @@ class TileCache(private val ctx: Context) {
             val (x0, y0) = tileXY(b[2], b[1], z); val (x1, y1) = tileXY(b[0], b[3], z)
             for (x in x0..x1) for (y in y0..y1) jobs.add(Triple(z, x, y))
         }
-        val threads = if (kind == Kind.OSM) 2 else 6          // be polite to the public OSM servers
+        val threads = if (kind != Kind.DEM) 2 else 6          // be polite to the public OSM servers
         val pool = Executors.newFixedThreadPool(threads)
         val done = AtomicInteger(0); val failed = AtomicInteger(0)
         Thread {
@@ -198,7 +214,7 @@ class TileCache(private val ctx: Context) {
                     val f = fileFor(kind, "$z/$x/$y.png")
                     if (!(f.exists() && f.length() > 0)) {
                         if (fetch(urlFor(kind, z, x, y), f) == Fetch.FAILED) failed.incrementAndGet()
-                        if (kind == Kind.OSM) try { Thread.sleep(120) } catch (_: InterruptedException) {}
+                        if (kind != Kind.DEM) try { Thread.sleep(150) } catch (_: InterruptedException) {}
                     }
                     val d = done.incrementAndGet()
                     if (d % 20 == 0) onProgress(d.toLong(), total, failed.get().toLong(), false)
@@ -206,7 +222,7 @@ class TileCache(private val ctx: Context) {
             }
             futures.forEach { try { it.get() } catch (_: Exception) {} }
             pool.shutdown()
-            if (kind == Kind.OSM) trimOsm()
+            if (kind != Kind.DEM) trimOsm()
             downloading.set(false)
             onProgress(done.get().toLong(), total, failed.get().toLong(), true)
         }.start()

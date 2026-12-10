@@ -293,6 +293,9 @@
             <label class="flex items-center gap-1 text-slate-300"><input type="checkbox" id="rt-map-show-ant" checked> תחנות</label>
             <label class="flex items-center gap-1 text-slate-300" title="הצג רק תחנות שיש להן נתוני קליטה מהמודם"><input type="checkbox" id="rt-map-only-assoc"> עם נתוני קליטה</label>
             <button type="button" id="rt-map-explain" class="px-1.5 py-1 rounded bg-slate-800 text-cyan-300 border border-slate-700 font-bold" title="איך מחושב השיוך לתחנה">ℹ️</button>
+            <select id="rt-map-source" class="bg-slate-800 text-slate-200 border border-slate-700 rounded px-1 py-0.5" title="מקור מפת הרקע">
+                <option value="osm">מפה: OSM</option><option value="carto">מפה: CARTO</option>
+            </select>
             <select id="rt-map-company" class="bg-slate-800 text-slate-200 border border-slate-700 rounded px-1 py-0.5">
                 <option value="">כל הרשתות</option>
             </select>
@@ -578,7 +581,7 @@
                         <select id="off-osm-depth" class="bg-slate-900 border border-slate-700 rounded px-1"><option value="0">0 (הזום הנוכחי)</option><option value="1">+1</option><option value="2" selected>+2</option><option value="3">+3</option></select>
                         <span id="off-osm-est" class="text-slate-400"></span></div>
                     <button onclick="rtOffline.downloadView()" class="w-full py-1.5 rounded-lg bg-cyan-600 text-white font-bold">הורד את האזור המוצג</button>
-                    <div class="text-[10px] text-slate-500">ההורדה מוגבלת ל-1,500 אריחים בקצב מתון, בהתאם למדיניות השימוש של OpenStreetMap.</div>
+                    <div class="text-[10px] text-slate-500">ההורדה מוגבלת ל-800 אריחים בקצב מתון, בהתאם למדיניות השימוש של OpenStreetMap.</div>
                 </div>
                 <div class="bg-slate-950 border border-slate-800 rounded-lg p-2 space-y-1">
                     <div class="font-bold text-slate-200">⛰️ נתוני גובה (ל-LOS) — כל ישראל</div>

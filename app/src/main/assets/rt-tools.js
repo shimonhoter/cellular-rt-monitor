@@ -216,7 +216,7 @@
     if (!n) { el.textContent = "זמין רק בתוך האפליקציה"; return; }
     try {
       var s = JSON.parse(n.getTileCacheStats());
-      el.textContent = "map: " + s.osm.tiles + " tiles (" + mb(s.osm.bytes) + ")  |  elevation: " + s.dem.tiles + " tiles (" + mb(s.dem.bytes) + ")  |  " + (s.online ? "online" : "OFFLINE");
+      el.textContent = "map: " + (s.osm.tiles + s.carto.tiles) + " tiles (" + mb(s.osm.bytes + s.carto.bytes) + ")  |  elevation: " + s.dem.tiles + " tiles (" + mb(s.dem.bytes) + ")  |  " + (s.online ? "online" : "OFFLINE");
     } catch (e) { el.textContent = "—"; }
   }
   function offEstimate() {
@@ -249,7 +249,7 @@
       var m = window.rtMap && window.rtMap.map;
       if (!m) { toast("אופליין", "פתח את לשונית המפה תחילה", "warn"); return; }
       var b = m.getBounds(), z0 = m.getZoom(), z1 = Math.min(17, z0 + Number($("off-osm-depth").value));
-      startDl("osm", [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()], z0, z1, "מוריד אריחי מפה");
+      startDl(window.rtMapSource ? window.rtMapSource() : "osm", [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()], z0, z1, "מוריד אריחי מפה");
     },
     downloadElevation: function () { startDl("dem", [29.45, 34.2, 33.35, 35.95], 12, 12, "מוריד נתוני גובה לישראל"); },
     cancel: function () { if (native()) native().cancelTileDownload(); },

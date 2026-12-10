@@ -544,7 +544,7 @@ class MainActivity : AppCompatActivity() {
         /** kind: "osm" | "dem". Returns "" when started, otherwise an error message. Progress: window.onTileProgress. */
         @JavascriptInterface
         fun downloadTiles(kind: String, south: Double, west: Double, north: Double, east: Double, zMin: Int, zMax: Int): String {
-            val k = if (kind == "dem") TileCache.Kind.DEM else TileCache.Kind.OSM
+            val k = when (kind) { "dem" -> TileCache.Kind.DEM; "carto" -> TileCache.Kind.CARTO; else -> TileCache.Kind.OSM }
             return tileCache.startDownload(k, doubleArrayOf(south, west, north, east), zMin, zMax) { d, t, f, fin ->
                 runOnUiThread {
                     webView.evaluateJavascript("window.onTileProgress && window.onTileProgress('$kind', $d, $t, $f, $fin)", null)
@@ -556,7 +556,9 @@ class MainActivity : AppCompatActivity() {
         fun cancelTileDownload() { tileCache.cancelDownload() }
 
         @JavascriptInterface
-        fun clearTileCache(kind: String) { tileCache.clear(if (kind == "dem") TileCache.Kind.DEM else TileCache.Kind.OSM) }
+        fun clearTileCache(kind: String) {
+            if (kind == "dem") tileCache.clear(TileCache.Kind.DEM) else { tileCache.clear(TileCache.Kind.OSM); tileCache.clear(TileCache.Kind.CARTO) }
+        }
 
         // ---- saved points of interest, sharing, navigation, place search ----
         @JavascriptInterface
@@ -610,7 +612,7 @@ class MainActivity : AppCompatActivity() {
                     val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                     return try {
                         c.connectTimeout = 5000; c.readTimeout = 8000
-                        c.setRequestProperty("User-Agent", "RT-MON/4.2 (Android cellular monitor)")
+                        c.setRequestProperty("User-Agent", TileCache.UA)
                         c.setRequestProperty("Accept-Language", "he,en")
                         if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText() } else ""
                     } finally { c.disconnect() }
