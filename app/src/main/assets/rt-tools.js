@@ -184,6 +184,24 @@
     c.strokeStyle = "#fff"; c.lineWidth = 2; [[0, r.eA, r.zA], [D, r.eB, r.zB]].forEach(function (a) { c.beginPath(); c.moveTo(x(a[0]), y(a[1])); c.lineTo(x(a[0]), y(a[2])); c.stroke(); });
     if (r.verdict !== "clear") { var w = r.verdict === "blocked" ? r.worst : r.fresnelWorst; c.fillStyle = col; c.beginPath(); c.arc(x(w.d), y(w.apparent), 4, 0, 7); c.fill(); }
   }
+  function radioParams() {
+    var n = function (id, d) { var v = parseFloat($(id).value); return isNaN(v) ? d : v; };
+    return { ptx: n("rt-link-ptx", 43), gtx: n("rt-link-gtx", 15), grx: n("rt-link-grx", 15), loss: n("rt-link-loss", 2), sens: n("rt-link-sens", -100) };
+  }
+  function budgetLines(r) {
+    var b = window.RtTerrain.linkBudget(r, radioParams()), f = function (v) { return (Math.round(v * 10) / 10).toFixed(1); };
+    r.budget = b;
+    return b;
+  }
+  function renderBudget(r) {
+    var b = budgetLines(r), f = function (v) { return (Math.round(v * 10) / 10).toFixed(1); }, el = $("rt-link-budget");
+    var ok = b.margin >= 10 ? "#16a34a" : b.margin >= 0 ? "#f59e0b" : "#dc2626";
+    var verdict = b.margin >= 10 ? "קישור תקין (מרווח מעל 10 dB)" : b.margin >= 0 ? "קישור גבולי (מרווח נמוך מ-10 dB)" : "הקישור לא יתקיים (מתחת לרגישות)";
+    el.style.color = ok;
+    el.innerHTML = "📶 עוצמה צפויה ב-B: <span dir='ltr'>" + f(b.rx) + " dBm</span> · הפסד מסלול <span dir='ltr'>" + f(b.total) + " dB</span>" +
+      "<div style='font-weight:400;color:#cbd5e1'>(FSPL <span dir='ltr'>" + f(b.fspl) + "</span> + עקיפה <span dir='ltr'>" + f(b.diffraction) + "</span> dB · EIRP <span dir='ltr'>" + f(b.eirp) + "</span> dBm)</div>" +
+      "<div>מרווח מעל הרגישות: <span dir='ltr'>" + (b.margin >= 0 ? "+" : "") + f(b.margin) + " dB</span> — " + verdict + "</div>";
+  }
   function linkSummary(r) {
     var a = link.A, b = link.B, fmt = function (v) { return (Math.round(v * 10) / 10).toFixed(1); };
     var w = r.worst;
@@ -194,7 +212,13 @@
       "מרחק: " + (r.distance / 1000).toFixed(2) + " ק״מ · תדר " + r.fGHz + " GHz · k=" + fmt(r.k),
       "מרווח מינימלי מעל השטח: " + fmt(r.minClear) + " מ׳ (במרחק " + Math.round(w.d) + " מ׳ מ-A, גובה שטח " + fmt(w.terrain) + " מ׳)",
       "ניצול אזור פרנל ראשון בנקודה הקריטית: " + (isFinite(r.minRatio) ? Math.round(r.minRatio * 100) + "% פנוי" : "—")
-    ].join("\n");
+    ].concat(r.budget ? [
+      "הפסד מסלול: " + fmt(r.budget.total) + " dB (FSPL " + fmt(r.budget.fspl) + " + עקיפה " + fmt(r.budget.diffraction) + ")",
+      "EIRP ב-A: " + fmt(r.budget.eirp) + " dBm (הספק " + $("rt-link-ptx").value + " dBm, רווח " + $("rt-link-gtx").value + " dBi, כבלים " + $("rt-link-loss").value + " dB)",
+      "עוצמה צפויה ב-B: " + fmt(r.budget.rx) + " dBm (רווח אנטנה B " + $("rt-link-grx").value + " dBi)",
+      "מרווח מעל הרגישות (" + fmt(r.budget.sens) + " dBm): " + fmt(r.budget.margin) + " dB",
+      "מודל: FSPL + עקיפת קצה-סכין (ITU-R P.526, Bullington), שטח בלבד — ללא מבנים, עצים, גשם והחלשות"
+    ] : []).join("\n");
   }
   function computeLink() {
     if (link.busy) return;
@@ -211,6 +235,7 @@
       var r = window.RtTerrain.profile(function (la, lo) { return dem.at(la, lo); }, link.A, link.B, hA, hB, f, 4 / 3);
       link.result = r; link.dem = dem; linkDraw();
       lkStatus(VERDICT[r.verdict].text); $("rt-link-status").style.color = VERDICT[r.verdict].color;
+      renderBudget(r);
       $("rt-link-detail").textContent = linkSummary(r);
       $("rt-link-out").classList.remove("hidden"); drawProfile(r);
       map.fitBounds([[b.south, b.west], [b.north, b.east]], { animate: true, padding: [30, 30] });
@@ -315,6 +340,10 @@
     $("rt-link-pick-a").addEventListener("click", function () { pickLink("A"); });
     $("rt-link-pick-b").addEventListener("click", function () { pickLink("B"); });
     $("rt-link-swap").addEventListener("click", swapLink);
+    // radio parameters do not need new terrain data: recompute the budget immediately
+    ["rt-link-ptx", "rt-link-gtx", "rt-link-grx", "rt-link-loss", "rt-link-sens"].forEach(function (id) {
+      $(id).addEventListener("input", function () { if (link.result) { renderBudget(link.result); $("rt-link-detail").textContent = linkSummary(link.result); } });
+    });
     $("rt-link-go").addEventListener("click", computeLink);
     $("rt-link-clear").addEventListener("click", clearLink);
     $("rt-link-copy").addEventListener("click", function () { if (link.result && window.rtCopyText) window.rtCopyText(linkSummary(link.result)); });

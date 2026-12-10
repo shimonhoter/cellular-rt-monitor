@@ -158,6 +158,45 @@
       verdict: verdict, fGHz: fGHz, k: k, step: step };
   }
 
-  var api = { profile: profile, Dem: Dem, viewshed: viewshed, renderViewshed: renderViewshed, boundsFor: boundsFor, zoomFor: zoomFor, worldPx: worldPx };
+  /* ------------------------------ link budget ------------------------------ */
+  /** ITU-R P.526 knife-edge diffraction loss J(v) in dB (0 below v = -0.78). */
+  function knifeEdge(v) { return v > -0.78 ? 6.9 + 20 * Math.log10(Math.sqrt((v - 0.1) * (v - 0.1) + 1) + v - 0.1) : 0; }
+
+  /**
+   * Path loss and expected received power for a profile() result.
+   * Loss = free-space path loss + diffraction loss. Diffraction uses the Bullington method: the terrain tangents seen from both
+   * ends are replaced by ONE equivalent knife edge (ITU-R P.526). Terrain only — no buildings/trees, rain or multipath.
+   * p: {ptx (dBm), gtx, grx (dBi), loss (dB cables/other), sens (dBm receiver sensitivity)}.
+   */
+  function linkBudget(r, p) {
+    var D = r.distance, S = r.samples, fMHz = r.fGHz * 1000, dKm = D / 1000;
+    var fspl = 32.44 + 20 * Math.log10(Math.max(dKm, 0.001)) + 20 * Math.log10(fMHz);
+    var lambda = 299.792458 / fMHz;                                      // metres
+    var sA = -Infinity, sB = -Infinity, i;
+    for (i = 1; i < S.length - 1; i++) {
+      sA = Math.max(sA, (S[i].apparent - r.zA) / S[i].d);
+      sB = Math.max(sB, (S[i].apparent - r.zB) / (D - S[i].d));
+    }
+    var nu = -Infinity, dEdge = D / 2, hEdge = 0, diff = 0;
+    // clear paths (tangents do not converge): the strongest single "edge" is the point with the least clearance
+    var nuMax = -Infinity, iMax = -1;
+    for (i = 1; i < S.length - 1; i++) {
+      var v = -S[i].clearance * Math.sqrt(2 * D / (lambda * S[i].d * (D - S[i].d)));
+      if (v > nuMax) { nuMax = v; iMax = i; }
+    }
+    if (!(sA > -Infinity && sA + sB > 0) && iMax > 0) { nu = nuMax; dEdge = S[iMax].d; hEdge = -S[iMax].clearance; diff = Math.max(0, knifeEdge(nu)); }
+    if (sA > -Infinity && sA + sB > 0) {
+      dEdge = (r.zB - r.zA + sB * D) / (sA + sB);
+      dEdge = Math.max(1, Math.min(D - 1, dEdge));
+      hEdge = r.zA + sA * dEdge - (r.zA + (r.zB - r.zA) * dEdge / D);   // equivalent edge height above the direct line
+      nu = hEdge * Math.sqrt(2 * D / (lambda * dEdge * (D - dEdge)));
+      diff = Math.max(0, knifeEdge(nu));
+    }
+    var total = fspl + diff, eirp = p.ptx + p.gtx - p.loss;
+    var rx = eirp + p.grx - total;
+    return { fspl: fspl, diffraction: diff, nu: nu, edgeDist: dEdge, edgeHeight: hEdge, total: total, eirp: eirp, rx: rx, margin: rx - p.sens, sens: p.sens };
+  }
+
+  var api = { linkBudget: linkBudget, knifeEdge: knifeEdge, profile: profile, Dem: Dem, viewshed: viewshed, renderViewshed: renderViewshed, boundsFor: boundsFor, zoomFor: zoomFor, worldPx: worldPx };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.RtTerrain = api;
 })(typeof window !== "undefined" ? window : this);
