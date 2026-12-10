@@ -145,6 +145,7 @@
       if (markers[k]) return;
       var idx = +k, st = styleFor(idx), m = L.circleMarker([d.rows[idx][0], d.rows[idx][1]], st);
       m.bindPopup(function () { return popupHtml(d.rows[idx], idx); }, { maxWidth: 300, autoPanPadding: [10, 60], closeOnClick: false });
+      m.on("click", function () { window.__rtStationClickAt = Date.now(); });
       m.on("popupopen", function () { openIdx = idx; });
       m.on("popupclose", function () { if (openIdx === idx) openIdx = null; });
       antLayer.addLayer(m); markers[idx] = m;
@@ -255,6 +256,7 @@
     if (loc) { drawUser(); centerOnUser(true); }
     recompute();
     refreshAntennas();
+    if (window.rtTools) window.rtTools.attach();
   }
 
   function drawUser() {
@@ -299,7 +301,18 @@
     if (map && v && !v.classList.contains("hidden") && !document.hidden) recompute();
   }, 30000);
 
+  // clipboard: native bridge first (works inside the WebView), then the browser API
+  window.rtCopyText = function (text) {
+    try {
+      if (window.AndroidModem && window.AndroidModem.copyText) { window.AndroidModem.copyText(text); return; }
+      if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text); if (typeof showToast === "function") showToast("הועתק", "הנתונים הועתקו ללוח"); return; }
+    } catch (e) {}
+    var ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (e) {} document.body.removeChild(ta);
+  };
+
   window.rtMap = {
+    obsRows: obsRows,
     onShow: function () {
       build();
       if (map) setTimeout(function () { map.invalidateSize(); recompute(); }, 50);

@@ -82,7 +82,8 @@
       cover = 1 - gap / 360;
     }
     var cost = E + 12 * (1 - P) + (T != null ? 10 * (1 - T) : 0);
-    return { c: c, cost: cost, rmse: rmse, slope: slope, corr: corr, spreadOk: spreadOk, dStrong: dStrong, P: P, T: T, taN: taN, cover: cover,
+    var icpt = my - slope * mx;                               // RSRP at log10(d)=0 (1 m) implied by the fit
+    return { c: c, cost: cost, rmse: rmse, slope: slope, icpt: icpt, corr: corr, spreadOk: spreadOk, dStrong: dStrong, P: P, T: T, taN: taN, cover: cover,
       dmin: dmin, dmax: dmax, E: E };
   }
 

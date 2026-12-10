@@ -1,0 +1,128 @@
+/* Terrain elevation (AWS Terrarium tiles, SRTM-based, ~30 m) + line-of-sight (viewshed) computation.
+   The pure parts (viewshed, elevation sampling) take an elevation function so they can be unit-tested.
+   LIMITATION: terrain only — buildings, trees and other clutter are not modelled. */
+(function (root) {
+  "use strict";
+  var EARTH_R = 6371000, K_REFRACTION = 0.13;            // standard atmospheric refraction coefficient
+  var TILE_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+
+  /* ---------------------------- Web-Mercator helpers ---------------------------- */
+  function worldPx(lat, lon, z) {
+    var n = 256 * Math.pow(2, z), s = Math.sin(lat * Math.PI / 180);
+    return { x: (lon + 180) / 360 * n, y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n };
+  }
+
+  /* ------------------------------- DEM mosaic ------------------------------- */
+  function Dem(z) { this.z = z; this.tiles = {}; this.pending = 0; }
+  Dem.prototype.key = function (tx, ty) { return tx + "/" + ty; };
+  Dem.prototype.loadTile = function (tx, ty) {
+    var self = this, k = this.key(tx, ty);
+    if (this.tiles[k]) return Promise.resolve();
+    return new Promise(function (resolve) {
+      var img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = function () {
+        try {
+          var cv = document.createElement("canvas"); cv.width = cv.height = 256;
+          var c = cv.getContext("2d", { willReadFrequently: true }); c.drawImage(img, 0, 0);
+          var d = c.getImageData(0, 0, 256, 256).data, el = new Float32Array(256 * 256);
+          for (var i = 0; i < 65536; i++) el[i] = d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768;
+          self.tiles[k] = el;
+        } catch (e) { self.tiles[k] = null; }
+        resolve();
+      };
+      img.onerror = function () { self.tiles[k] = null; resolve(); };
+      img.src = TILE_URL.replace("{z}", self.z).replace("{x}", tx).replace("{y}", ty);
+    });
+  };
+  /** Loads every tile that covers the bounds. Returns a promise; onProgress(done,total). */
+  Dem.prototype.load = function (b, onProgress) {
+    var a = worldPx(b.north, b.west, this.z), c = worldPx(b.south, b.east, this.z), self = this, jobs = [];
+    var tx0 = Math.floor(a.x / 256), tx1 = Math.floor(c.x / 256), ty0 = Math.floor(a.y / 256), ty1 = Math.floor(c.y / 256);
+    var total = (tx1 - tx0 + 1) * (ty1 - ty0 + 1), done = 0;
+    if (total > 120) return Promise.reject(new Error("האזור גדול מדי (" + total + " אריחי גובה)"));
+    for (var x = tx0; x <= tx1; x++) for (var y = ty0; y <= ty1; y++) {
+      jobs.push(this.loadTile(x, y).then(function () { done++; if (onProgress) onProgress(done, total); }));
+    }
+    return Promise.all(jobs).then(function () {
+      var ok = 0; for (var x2 = tx0; x2 <= tx1; x2++) for (var y2 = ty0; y2 <= ty1; y2++) if (self.tiles[self.key(x2, y2)]) ok++;
+      if (!ok) throw new Error("לא ניתן להוריד נתוני גובה (בדוק חיבור לאינטרנט)");
+      return self;
+    });
+  };
+  Dem.prototype.pix = function (ix, iy) {
+    var tx = Math.floor(ix / 256), ty = Math.floor(iy / 256), t = this.tiles[this.key(tx, ty)];
+    return t ? t[(iy - ty * 256) * 256 + (ix - tx * 256)] : NaN;
+  };
+  /** Bilinear elevation in metres above sea level (NaN where there is no data). */
+  Dem.prototype.at = function (lat, lon) {
+    var p = worldPx(lat, lon, this.z), fx = p.x - 0.5, fy = p.y - 0.5, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+    var a = this.pix(x0, y0), b = this.pix(x0 + 1, y0), c = this.pix(x0, y0 + 1), d = this.pix(x0 + 1, y0 + 1);
+    if (isNaN(a) || isNaN(b) || isNaN(c) || isNaN(d)) { var v = [a, b, c, d].filter(function (q) { return !isNaN(q); }); return v.length ? v[0] : NaN; }
+    return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
+  };
+
+  /* -------------------------------- viewshed -------------------------------- */
+  /**
+   * Radial-sweep viewshed. elev(lat,lon) -> metres ASL. Returns {nRays, nSteps, step, vis (Uint8Array nRays*nSteps), refElev,
+   * visibleAt(lat,lon)}. A target at distance r is visible if the sight line from the observer (ground + hObs) to the target top
+   * (ground + hTgt) clears every closer terrain sample, with earth curvature and standard refraction.
+   */
+  function viewshed(elev, ref, radius, hObs, hTgt, opts) {
+    opts = opts || {};
+    var step = Math.max(opts.minStep || 15, radius / (opts.maxSteps || 350)), nSteps = Math.max(2, Math.ceil(radius / step));
+    var nRays = Math.min(opts.maxRays || 2048, Math.max(360, Math.ceil(2 * Math.PI * radius / step)));
+    var kLat = 111320, kLon = 111320 * Math.cos(ref.lat * Math.PI / 180);
+    var refElev = elev(ref.lat, ref.lon); if (isNaN(refElev)) refElev = 0;
+    var h0 = refElev + hObs, vis = new Uint8Array(nRays * nSteps), curv = (1 - K_REFRACTION) / (2 * EARTH_R);
+    for (var i = 0; i < nRays; i++) {
+      var th = i / nRays * 2 * Math.PI, sn = Math.sin(th), cs = Math.cos(th), maxSlope = -1e9;
+      for (var j = 0; j < nSteps; j++) {
+        var r = (j + 1) * step, e = elev(ref.lat + r * cs / kLat, ref.lon + r * sn / kLon);
+        if (isNaN(e)) { vis[i * nSteps + j] = 0; continue; }
+        var zRel = e - r * r * curv - h0;                        // terrain height relative to the observer's horizontal plane
+        var tgtSlope = (zRel + hTgt) / r;
+        vis[i * nSteps + j] = tgtSlope >= maxSlope ? 1 : 0;
+        var tSlope = zRel / r; if (tSlope > maxSlope) maxSlope = tSlope;
+      }
+    }
+    return {
+      nRays: nRays, nSteps: nSteps, step: step, vis: vis, refElev: refElev, radius: radius,
+      visibleAt: function (lat, lon) {
+        var dy = (lat - ref.lat) * kLat, dx = (lon - ref.lon) * kLon, r = Math.hypot(dx, dy);
+        if (r > radius) return null;
+        if (r < step) return true;
+        var th = Math.atan2(dx, dy); if (th < 0) th += 2 * Math.PI;
+        var ray = Math.round(th / (2 * Math.PI) * nRays) % nRays, st = Math.min(nSteps - 1, Math.max(0, Math.round(r / step) - 1));
+        return vis[ray * nSteps + st] === 1;
+      }
+    };
+  }
+
+  /** Renders a viewshed to a canvas (green = line of sight, red = none, transparent outside the circle). */
+  function renderViewshed(vs, ref, size) {
+    size = size || 512;
+    var cv = document.createElement("canvas"); cv.width = cv.height = size;
+    var c = cv.getContext("2d"), img = c.createImageData(size, size), d = img.data, R = vs.radius, m = 2 * R / size;
+    var kLat = 111320, kLon = 111320 * Math.cos(ref.lat * Math.PI / 180);
+    for (var j = 0; j < size; j++) for (var i = 0; i < size; i++) {
+      var dx = (i + 0.5 - size / 2) * m, dy = (size / 2 - (j + 0.5)) * m, r = Math.hypot(dx, dy), o = (j * size + i) * 4;
+      if (r > R) { d[o + 3] = 0; continue; }
+      var v = vs.visibleAt(ref.lat + dy / kLat, ref.lon + dx / kLon);
+      if (v) { d[o] = 22; d[o + 1] = 190; d[o + 2] = 70; } else { d[o] = 225; d[o + 1] = 40; d[o + 2] = 40; }
+      d[o + 3] = 255;
+    }
+    c.putImageData(img, 0, 0);
+    return cv;
+  }
+
+  function boundsFor(ref, radius) {
+    var dLat = radius / 111320, dLon = radius / (111320 * Math.cos(ref.lat * Math.PI / 180));
+    return { south: ref.lat - dLat, north: ref.lat + dLat, west: ref.lon - dLon, east: ref.lon + dLon };
+  }
+  /** Picks a tile zoom that keeps the tile count reasonable (z13 ~ 16 m/px at Israel's latitude). */
+  function zoomFor(radius) { return radius > 9000 ? 12 : 13; }
+
+  var api = { Dem: Dem, viewshed: viewshed, renderViewshed: renderViewshed, boundsFor: boundsFor, zoomFor: zoomFor, worldPx: worldPx };
+  if (typeof module !== "undefined" && module.exports) module.exports = api; else root.RtTerrain = api;
+})(typeof window !== "undefined" ? window : this);
