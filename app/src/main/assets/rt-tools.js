@@ -67,8 +67,13 @@
     los.hTgt = Math.max(0, parseFloat($("rt-los-htgt").value) || 0);
     los.radius = R; los.busy = true;
     losStatus("מוריד נתוני גובה…");
-    var dem = new window.RtTerrain.Dem(window.RtTerrain.zoomFor(R)), b = window.RtTerrain.boundsFor(los.ref, R);
-    dem.load(b, function (d, t) { losStatus("מוריד נתוני גובה " + d + "/" + t); }).then(function () {
+    var b = window.RtTerrain.boundsFor(los.ref, R), dem = null;
+    var tryLoad = function (z) {
+      var d = new window.RtTerrain.Dem(z);
+      return d.load(b, function (done, t) { losStatus("טוען נתוני גובה " + done + "/" + t); }).then(function () { dem = d; });
+    };
+    // prefer the finer zoom; fall back to the coarser one (e.g. only the "Israel" pack is cached offline)
+    tryLoad(window.RtTerrain.zoomFor(R)).catch(function () { return tryLoad(12); }).then(function () {
       losStatus("מחשב קו ראייה…");
       return new Promise(function (res) { setTimeout(res, 20); });
     }).then(function () {
@@ -81,7 +86,9 @@
       var vis = 0; for (var i = 0; i < vs.vis.length; i++) vis += vs.vis[i];
       losStatus("מוכן · " + Math.round(vis * 100 / vs.vis.length) + "% מהשטח ברדיוס עם קו ראייה (" + (Date.now() - t0) + " מ״ש) · לחץ על המפה לפרטי נקודה");
       map.fitBounds([[b.south, b.west], [b.north, b.east]], { animate: true });
-    }).catch(function (e) { losStatus(e.message || String(e), true); }).then(function () { los.busy = false; });
+    }).catch(function (e) {
+      losStatus((e.message || String(e)) + " — אין נתוני גובה זמינים לאזור. הורד אותם מראש ב-📥 אופליין כשיש רשת.", true);
+    }).then(function () { los.busy = false; });
   }
   function clearLos() {
     if (los.overlay) map.removeLayer(los.overlay); if (los.refMarker) map.removeLayer(los.refMarker);
@@ -198,6 +205,56 @@
     map.on("moveend", scheduleHeat);
     setInterval(function () { if (tool === "heat") refreshHeat(); }, 30000);
   }
+
+  /* ------------------------------- offline cache ------------------------------- */
+  var off = { running: false };
+  var mb = function (b) { return (b / 1048576).toFixed(1) + "MB"; };
+  function native() { return window.AndroidModem && window.AndroidModem.getTileCacheStats ? window.AndroidModem : null; }
+  function offStats() {
+    var n = native(), el = $("off-stats");
+    if (!el) return;
+    if (!n) { el.textContent = "זמין רק בתוך האפליקציה"; return; }
+    try {
+      var s = JSON.parse(n.getTileCacheStats());
+      el.textContent = "map: " + s.osm.tiles + " tiles (" + mb(s.osm.bytes) + ")  |  elevation: " + s.dem.tiles + " tiles (" + mb(s.dem.bytes) + ")  |  " + (s.online ? "online" : "OFFLINE");
+    } catch (e) { el.textContent = "—"; }
+  }
+  function offEstimate() {
+    var n = native(), m = window.rtMap && window.rtMap.map, el = $("off-osm-est");
+    if (!n || !m || !el) return;
+    var b = m.getBounds(), z0 = m.getZoom(), z1 = Math.min(17, z0 + Number($("off-osm-depth").value));
+    var c = Number(n.estimateTiles(b.getSouth(), b.getWest(), b.getNorth(), b.getEast(), z0, z1));
+    el.textContent = c.toLocaleString() + " אריחים · ~" + (c * 15 / 1024).toFixed(1) + "MB";
+  }
+  function startDl(kind, b, z0, z1, label) {
+    var n = native(); if (!n) { toast("אופליין", "זמין רק בתוך האפליקציה", "warn"); return; }
+    var err = n.downloadTiles(kind, b[0], b[1], b[2], b[3], z0, z1);
+    if (err) { toast("הורדה", err, "warn"); return; }
+    off.running = true; $("off-progress").classList.remove("hidden"); $("off-prog-txt").textContent = label + "…"; $("off-prog-bar").style.width = "0%";
+  }
+  window.onTileProgress = function (kind, done, total, failed, fin) {
+    var bar = $("off-prog-bar"), txt = $("off-prog-txt");
+    if (bar) bar.style.width = Math.round(done * 100 / Math.max(1, total)) + "%";
+    if (txt) txt.textContent = done.toLocaleString() + " / " + total.toLocaleString() + (failed ? " · נכשלו " + failed : "");
+    if (fin) {
+      off.running = false; var pr = $("off-progress"); if (pr) pr.classList.add("hidden");
+      toast("הורדה הסתיימה", total.toLocaleString() + " אריחים" + (failed ? " (" + failed + " נכשלו)" : ""), failed ? "warn" : "info");
+    }
+    offStats();
+  };
+  window.rtOffline = {
+    open: function () { $("offline-modal").classList.remove("hidden"); offStats(); offEstimate(); var d = $("off-osm-depth"); if (d && !d._b) { d._b = 1; d.addEventListener("change", offEstimate); } },
+    close: function () { $("offline-modal").classList.add("hidden"); },
+    downloadView: function () {
+      var m = window.rtMap && window.rtMap.map;
+      if (!m) { toast("אופליין", "פתח את לשונית המפה תחילה", "warn"); return; }
+      var b = m.getBounds(), z0 = m.getZoom(), z1 = Math.min(17, z0 + Number($("off-osm-depth").value));
+      startDl("osm", [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()], z0, z1, "מוריד אריחי מפה");
+    },
+    downloadElevation: function () { startDl("dem", [29.45, 34.2, 33.35, 35.95], 12, 12, "מוריד נתוני גובה לישראל"); },
+    cancel: function () { if (native()) native().cancelTileDownload(); },
+    clear: function (k) { if (native() && confirm("למחוק את המטמון?")) { native().clearTileCache(k); offStats(); } }
+  };
 
   window.rtTools = { attach: attach, _los: los, _heat: heat, activate: activate, computeLos: computeLos, refreshHeat: refreshHeat, setRef: setRef };
 })();

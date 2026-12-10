@@ -4,10 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Cellular RT Monitor v4.1 - Pro Telemetry & AI Log Analyzer</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="vendor/tailwind.js"></script>
+    <link rel="stylesheet" href="vendor/fonts.css">
     <link rel="stylesheet" href="vendor/leaflet.css">
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600;700&display=swap');
         html, body {
             height: 100%;
             margin: 0;
@@ -33,6 +33,7 @@
         .live-dot { animation: pulse-fast 1.2s infinite; }
 
         /* ---------- advanced analysis + printable report ---------- */
+        #rt-map { position: relative; z-index: 0; isolation: isolate; }   /* keep Leaflet panes below modals / toasts */
         .print-only { display: none; }
         #an-result .an-card { background:#0f172a; border:1px solid #1e293b; border-radius:10px; padding:10px; }
         #an-result h3 { font-size:12px; font-weight:700; color:#67e8f9; margin-bottom:6px; }
@@ -287,6 +288,7 @@
         <div class="flex flex-wrap items-center gap-1 text-[11px] shrink-0">
             <span class="text-slate-500">כלים:</span>
             <button type="button" id="rt-tool-los" class="px-2 py-1 rounded font-bold border bg-slate-800 text-slate-300 border-slate-700" title="אזורים עם קו ראייה סביב נקודה">👁 LOS</button>
+            <button type="button" id="rt-tool-offline" onclick="rtOffline.open()" class="px-2 py-1 rounded font-bold border bg-slate-800 text-emerald-300 border-slate-700" title="שימוש במפה ובנתוני גובה ללא רשת">📥 אופליין</button>
             <button type="button" id="rt-tool-heat" class="px-2 py-1 rounded font-bold border bg-slate-800 text-slate-300 border-slate-700" title="עוצמת אות צפויה לפי ספק">🔥 Heatmap</button>
         </div>
         <div id="rt-panel-los" class="hidden bg-slate-900 border border-indigo-500/40 rounded-lg p-2 text-[11px] space-y-1.5 shrink-0">
@@ -544,6 +546,40 @@
             <p class="text-[11px] text-slate-400 mb-2">ההקלטה רצה בשירות קדמי עם התראה קבועה, גם כשהמסך כבוי או האפליקציה ברקע. כדי שמערכת ההפעלה לא תעצור אותה, מומלץ לאשר את שני הפריטים:</p>
             <div id="bg-rows" class="space-y-1.5 text-xs mb-3"></div>
             <button onclick="closeBgModal()" class="w-full py-1.5 px-3 bg-slate-800 text-slate-300 rounded-lg text-xs">סגור</button>
+        </div>
+    </div>
+
+    <div id="offline-modal" class="hidden fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-4">
+        <div class="bg-slate-900 border border-emerald-500/40 rounded-xl max-w-md w-full p-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div class="flex items-center justify-between mb-2">
+                <h3 class="text-sm font-bold text-white">📥 עבודה ללא רשת</h3>
+                <button onclick="rtOffline.close()" class="text-slate-400 hover:text-white text-base">✕</button>
+            </div>
+            <p class="text-[11px] text-slate-400 mb-2">האפליקציה, נתוני התחנות והניתוחים עובדים ללא רשת. אריחי מפה ונתוני גובה (ל-LOS) נשמרים במכשיר: אריחים שנצפו נשמרים אוטומטית, ואפשר להוריד מראש אזור.</p>
+            <div id="off-stats" class="text-[11px] text-slate-300 bg-slate-950 border border-slate-800 rounded-lg p-2 mb-2 font-mono" dir="ltr">—</div>
+            <div class="space-y-1.5 text-xs">
+                <div class="bg-slate-950 border border-slate-800 rounded-lg p-2 space-y-1">
+                    <div class="font-bold text-slate-200">🗺️ מפה (OpenStreetMap) — האזור המוצג כרגע</div>
+                    <div class="flex items-center gap-2 text-slate-300">עומק זום נוסף:
+                        <select id="off-osm-depth" class="bg-slate-900 border border-slate-700 rounded px-1"><option value="0">0 (הזום הנוכחי)</option><option value="1">+1</option><option value="2" selected>+2</option><option value="3">+3</option></select>
+                        <span id="off-osm-est" class="text-slate-400"></span></div>
+                    <button onclick="rtOffline.downloadView()" class="w-full py-1.5 rounded-lg bg-cyan-600 text-white font-bold">הורד את האזור המוצג</button>
+                    <div class="text-[10px] text-slate-500">ההורדה מוגבלת ל-1,500 אריחים בקצב מתון, בהתאם למדיניות השימוש של OpenStreetMap.</div>
+                </div>
+                <div class="bg-slate-950 border border-slate-800 rounded-lg p-2 space-y-1">
+                    <div class="font-bold text-slate-200">⛰️ נתוני גובה (ל-LOS) — כל ישראל</div>
+                    <div class="text-[11px] text-slate-400">כ-1,100 אריחים, בערך 25–40MB. נתוני SRTM, רזולוציה ~38 מ׳.</div>
+                    <button onclick="rtOffline.downloadElevation()" class="w-full py-1.5 rounded-lg bg-indigo-600 text-white font-bold">הורד נתוני גובה לישראל</button>
+                </div>
+                <div id="off-progress" class="hidden bg-slate-950 border border-amber-500/40 rounded-lg p-2">
+                    <div class="flex items-center justify-between text-[11px] text-amber-200"><span id="off-prog-txt"></span><button onclick="rtOffline.cancel()" class="px-2 py-0.5 rounded bg-slate-800 text-slate-300">בטל</button></div>
+                    <div class="h-1.5 bg-slate-800 rounded mt-1 overflow-hidden"><div id="off-prog-bar" class="h-full bg-amber-400" style="width:0%"></div></div>
+                </div>
+                <div class="flex gap-1.5">
+                    <button onclick="rtOffline.clear('osm')" class="flex-1 py-1 rounded-lg bg-slate-800 text-rose-300 border border-slate-700 text-[11px]">נקה מטמון מפה</button>
+                    <button onclick="rtOffline.clear('dem')" class="flex-1 py-1 rounded-lg bg-slate-800 text-rose-300 border border-slate-700 text-[11px]">נקה נתוני גובה</button>
+                </div>
+            </div>
         </div>
     </div>
 

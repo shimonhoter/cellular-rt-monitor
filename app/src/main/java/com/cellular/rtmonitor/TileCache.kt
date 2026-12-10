@@ -1,0 +1,191 @@
+package com.cellular.rtmonitor
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.util.Log
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * On-device cache for the two kinds of map tiles the UI uses, so the map and the line-of-sight tool work without a network:
+ *  - OSM  : https://tile.openstreetmap.org/{z}/{x}/{y}.png          (base map)
+ *  - DEM  : https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png   (elevation, SRTM based)
+ * WebView requests for these URLs are answered from disk (and stored on first use); a bulk "download area" is also provided.
+ */
+class TileCache(private val ctx: Context) {
+
+    enum class Kind(val dir: String, val maxAgeMs: Long) {
+        OSM("osm", 14L * 24 * 3600 * 1000),   // street map changes: refresh after 14 days when online
+        DEM("dem", Long.MAX_VALUE)            // terrain does not change
+    }
+
+    companion object {
+        private const val TAG = "TileCache"
+        private const val UA = "RT-MON/4.2 (Android cellular monitor; offline tile cache)"
+        private const val OSM_MAX_BYTES = 300L * 1024 * 1024
+        val ISRAEL = doubleArrayOf(29.45, 34.2, 33.35, 35.95)   // south, west, north, east
+
+        fun tileXY(lat: Double, lon: Double, z: Int): Pair<Int, Int> {
+            val n = 1 shl z
+            val x = ((lon + 180.0) / 360.0 * n).toInt().coerceIn(0, n - 1)
+            val latRad = Math.toRadians(lat.coerceIn(-85.0, 85.0))
+            val y = ((1.0 - Math.log(Math.tan(latRad) + 1.0 / Math.cos(latRad)) / Math.PI) / 2.0 * n).toInt().coerceIn(0, n - 1)
+            return x to y
+        }
+    }
+
+    private val root = File(ctx.filesDir, "tiles")
+    private val writes = AtomicInteger(0)
+
+    class Match(val kind: Kind, val z: Int, val x: Int, val y: Int, val url: String) {
+        val rel get() = "$z/$x/$y.png"
+    }
+
+    fun match(uri: Uri): Match? {
+        val host = uri.host ?: return null
+        val seg = uri.pathSegments ?: return null
+        return try {
+            if (host == "tile.openstreetmap.org" && seg.size == 3 && seg[2].endsWith(".png")) {
+                Match(Kind.OSM, seg[0].toInt(), seg[1].toInt(), seg[2].removeSuffix(".png").toInt(), uri.toString())
+            } else if (host == "s3.amazonaws.com" && seg.size == 6 && seg[0] == "elevation-tiles-prod" && seg[1] == "terrarium" && seg[5].endsWith(".png")) {
+                Match(Kind.DEM, seg[2].toInt(), seg[3].toInt(), seg[4].toInt(), uri.toString())
+            } else null
+        } catch (_: NumberFormatException) { null }
+    }
+
+    fun fileFor(kind: Kind, rel: String) = File(File(root, kind.dir), rel)
+
+    fun isOnline(): Boolean = try {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Exception) { true }
+
+    private fun urlFor(kind: Kind, z: Int, x: Int, y: Int) =
+        if (kind == Kind.OSM) "https://tile.openstreetmap.org/$z/$x/$y.png"
+        else "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"
+
+    /** Downloads [url] into [dest] (atomically). Returns true on success. */
+    private fun fetch(url: String, dest: File): Boolean {
+        var c: HttpURLConnection? = null
+        return try {
+            c = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000; readTimeout = 8000
+                setRequestProperty("User-Agent", UA)
+            }
+            if (c.responseCode != 200) return false
+            dest.parentFile?.mkdirs()
+            val tmp = File(dest.parentFile, dest.name + ".part")
+            c.inputStream.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
+            if (!tmp.renameTo(dest)) { tmp.delete(); return false }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "fetch failed $url: ${e.message}")
+            false
+        } finally { c?.disconnect() }
+    }
+
+    /**
+     * Returns the tile file: the cached copy, refreshed from the network when it is stale and we are online;
+     * a missing tile is fetched when online. Null if unavailable (offline and not cached).
+     */
+    fun obtain(m: Match): File? {
+        val f = fileFor(m.kind, m.rel)
+        val have = f.exists() && f.length() > 0
+        val stale = have && m.kind.maxAgeMs != Long.MAX_VALUE && System.currentTimeMillis() - f.lastModified() > m.kind.maxAgeMs
+        if (have && !stale) return f
+        if (isOnline() && fetch(m.url, f)) {
+            if (m.kind == Kind.OSM && writes.incrementAndGet() % 200 == 0) trimOsm()
+            return f
+        }
+        return if (have) f else null
+    }
+
+    private fun trimOsm() {
+        try {
+            val files = File(root, Kind.OSM.dir).walkTopDown().filter { it.isFile }.toList()
+            var total = files.sumOf { it.length() }
+            if (total <= OSM_MAX_BYTES) return
+            for (f in files.sortedBy { it.lastModified() }) {
+                total -= f.length(); f.delete()
+                if (total <= OSM_MAX_BYTES * 0.8) break
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun stats(): String {
+        val o = JSONObject()
+        for (k in Kind.values()) {
+            var n = 0L; var b = 0L
+            File(root, k.dir).walkTopDown().filter { it.isFile && it.name.endsWith(".png") }.forEach { n++; b += it.length() }
+            o.put(k.dir, JSONObject().put("tiles", n).put("bytes", b))
+        }
+        o.put("online", isOnline()).put("downloading", downloading.get())
+        return o.toString()
+    }
+
+    fun clear(kind: Kind) { File(root, kind.dir).deleteRecursively() }
+
+    /* ----------------------------- bulk download ----------------------------- */
+    private val downloading = AtomicBoolean(false)
+    private val cancel = AtomicBoolean(false)
+
+    fun cancelDownload() { cancel.set(true) }
+
+    fun tileCount(b: DoubleArray, zMin: Int, zMax: Int): Long {
+        var n = 0L
+        for (z in zMin..zMax) {
+            val (x0, y0) = tileXY(b[2], b[1], z); val (x1, y1) = tileXY(b[0], b[3], z)
+            n += (x1 - x0 + 1).toLong() * (y1 - y0 + 1)
+        }
+        return n
+    }
+
+    /**
+     * Starts downloading every missing tile of the bounds [south, west, north, east] for zoom zMin..zMax.
+     * Returns "" when started, otherwise a user-facing error. [onProgress] gets (done, total, failed, finished).
+     */
+    fun startDownload(kind: Kind, b: DoubleArray, zMin: Int, zMax: Int, onProgress: (Long, Long, Long, Boolean) -> Unit): String {
+        if (!isOnline()) return "אין חיבור לרשת — ההורדה דורשת אינטרנט"
+        if (downloading.get()) return "הורדה אחרת כבר פעילה"
+        val total = tileCount(b, zMin, zMax)
+        val cap = if (kind == Kind.OSM) 1500L else 6000L
+        if (total > cap) return "האזור גדול מדי ($total אריחים, מקסימום $cap) — הקטן את האזור או את טווח הזום"
+        downloading.set(true); cancel.set(false)
+        val jobs = ArrayList<Triple<Int, Int, Int>>()
+        for (z in zMin..zMax) {
+            val (x0, y0) = tileXY(b[2], b[1], z); val (x1, y1) = tileXY(b[0], b[3], z)
+            for (x in x0..x1) for (y in y0..y1) jobs.add(Triple(z, x, y))
+        }
+        val threads = if (kind == Kind.OSM) 2 else 6          // be polite to the public OSM servers
+        val pool = Executors.newFixedThreadPool(threads)
+        val done = AtomicInteger(0); val failed = AtomicInteger(0)
+        Thread {
+            val futures = jobs.map { (z, x, y) ->
+                pool.submit(Runnable {
+                    if (cancel.get()) return@Runnable
+                    val f = fileFor(kind, "$z/$x/$y.png")
+                    if (!(f.exists() && f.length() > 0)) {
+                        if (!fetch(urlFor(kind, z, x, y), f)) failed.incrementAndGet()
+                        if (kind == Kind.OSM) try { Thread.sleep(120) } catch (_: InterruptedException) {}
+                    }
+                    val d = done.incrementAndGet()
+                    if (d % 20 == 0) onProgress(d.toLong(), total, failed.get().toLong(), false)
+                })
+            }
+            futures.forEach { try { it.get() } catch (_: Exception) {} }
+            pool.shutdown()
+            if (kind == Kind.OSM) trimOsm()
+            downloading.set(false)
+            onProgress(done.get().toLong(), total, failed.get().toLong(), true)
+        }.start()
+        return ""
+    }
+}

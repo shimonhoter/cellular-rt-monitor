@@ -31,6 +31,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var modemController: RealModemController
     private val pollingHandler = Handler(Looper.getMainLooper())
+    private val tileCache by lazy { TileCache(applicationContext) }
     private val SHIZUKU_CODE = 1001
     private var allowExitApp = false
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
@@ -79,6 +80,16 @@ class MainActivity : AppCompatActivity() {
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
             webViewClient = object : WebViewClient() {
+                /** Map / elevation tiles are served from the on-device cache (and cached on first use) so the app works offline. */
+                override fun shouldInterceptRequest(view: WebView?, request: android.webkit.WebResourceRequest?): android.webkit.WebResourceResponse? {
+                    val req = request ?: return null
+                    val m = tileCache.match(req.url) ?: return super.shouldInterceptRequest(view, request)
+                    val cors = mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "max-age=3600")
+                    val f = try { tileCache.obtain(m) } catch (_: Exception) { null }
+                    return if (f != null) android.webkit.WebResourceResponse("image/png", null, 200, "OK", cors, f.inputStream())
+                    else android.webkit.WebResourceResponse("image/png", null, 404, "Not Found", cors, java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     updateShizukuUiState()
@@ -491,6 +502,31 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getHoPageR(beforeId: Long, limit: Int, from: Long, to: Long): String = sampleStore.hoPage(beforeId, limit, from, to)
+
+        // ---- offline map / elevation tiles ----
+        @JavascriptInterface
+        fun getTileCacheStats(): String = tileCache.stats()
+
+        @JavascriptInterface
+        fun estimateTiles(south: Double, west: Double, north: Double, east: Double, zMin: Int, zMax: Int): Long =
+            tileCache.tileCount(doubleArrayOf(south, west, north, east), zMin, zMax)
+
+        /** kind: "osm" | "dem". Returns "" when started, otherwise an error message. Progress: window.onTileProgress. */
+        @JavascriptInterface
+        fun downloadTiles(kind: String, south: Double, west: Double, north: Double, east: Double, zMin: Int, zMax: Int): String {
+            val k = if (kind == "dem") TileCache.Kind.DEM else TileCache.Kind.OSM
+            return tileCache.startDownload(k, doubleArrayOf(south, west, north, east), zMin, zMax) { d, t, f, fin ->
+                runOnUiThread {
+                    webView.evaluateJavascript("window.onTileProgress && window.onTileProgress('$kind', $d, $t, $f, $fin)", null)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun cancelTileDownload() { tileCache.cancelDownload() }
+
+        @JavascriptInterface
+        fun clearTileCache(kind: String) { tileCache.clear(if (kind == "dem") TileCache.Kind.DEM else TileCache.Kind.OSM) }
 
         @JavascriptInterface
         fun copyText(text: String) {

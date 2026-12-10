@@ -218,7 +218,17 @@
     if (typeof L === "undefined") { host.innerHTML = '<div style="padding:12px;color:#94a3b8">ספריית המפה לא נטענה</div>'; return; }
     built = true;
     map = L.map(host, { zoomControl: true, preferCanvas: true, minZoom: 6, maxZoom: 19 }).setView([31.8, 35.0], 8);
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+    var tl = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+    var tErr = 0, tOk = 0, lastHint = 0;
+    tl.on("tileerror", function () { tErr++; });
+    tl.on("tileload", function () { tOk++; });
+    tl.on("loading", function () { tErr = 0; tOk = 0; });
+    tl.on("load", function () {
+      if (tErr >= 4 && tOk === 0 && Date.now() - lastHint > 60000) {
+        lastHint = Date.now();
+        if (typeof showToast === "function") showToast("מפה", "אין אריחי מפה שמורים לאזור (אופליין). הורד אזור ב-📥 אופליין כשיש רשת.", "warn");
+      }
+    });
     antLayer = L.layerGroup().addTo(map);
 
     var d = data();
