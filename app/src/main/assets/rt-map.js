@@ -68,6 +68,10 @@
     // leaflet-rotate: bearing b turns the map clockwise by b, so "heading up" needs b = -heading
     if (Math.abs(shortest(curBearing, -up)) >= 4 && now - lastBearingSet > 700) { lastBearingSet = now; setBearingSmooth(norm(-up)); }
   }
+  function syncMapBar() {
+    var set = function (id, on) { var e = $(id); if (e) e.classList.toggle("on", !!on); };
+    set("rt-mb-compass", compassOn); set("rt-mb-auto", autoCenter); set("rt-mb-full", document.body.classList.contains("rt-fullmap"));
+  }
   function destPoint(lat, lon, az, d) {
     var R = 6371000, br = az * Math.PI / 180, la1 = lat * Math.PI / 180, lo1 = lon * Math.PI / 180, dr = d / R;
     var la2 = Math.asin(Math.sin(la1) * Math.cos(dr) + Math.cos(la1) * Math.sin(dr) * Math.cos(br));
@@ -127,6 +131,7 @@
       if (!autoCenter || heading == null) setBearingSmooth(0); else setBearingSmooth(norm(-heading));
     }
     updateUserMarker();
+    syncMapBar();
   }
 
   function setAuto(on, quiet, keepZoom) {
@@ -146,6 +151,7 @@
         setBearingSmooth(0);                                                       // back to north-up
       }
     }
+    syncMapBar();
     if (!quiet && typeof showToast === "function") showToast("מפה", autoCenter ? "מירכוז אוטומטי דולק — המפה מסתובבת לפי כיוון הנסיעה" : "מירכוז אוטומטי כבוי — צפון למעלה");
   }
   function centerOnUser(zoomIn) {
@@ -385,6 +391,22 @@
     });
     antLayer = L.layerGroup().addTo(map);
     // the map element changes height when tool panels open/close or the map is enlarged: keep Leaflet's cached size in sync
+    // always-visible buttons on the map itself: enlarge, compass, auto-center
+    var Bar = L.Control.extend({
+      options: { position: "topright" },
+      onAdd: function () {
+        var c = L.DomUtil.create("div", "leaflet-bar rt-mapbar");
+        [["rt-mb-full", "⤢", "הגדל / הקטן את המפה", function () { toggleFull(); }],
+         ["rt-mb-compass", "🧭", "מצפן — סיבוב המפה לפי כיוון ההצבעה של המכשיר", function () { setCompass(!compassOn); }],
+         ["rt-mb-auto", "🎯", "מירכוז אוטומטי וסיבוב לפי כיוון הנסיעה", function () { setAuto(!autoCenter); }]].forEach(function (d) {
+          var a = L.DomUtil.create("a", "", c); a.id = d[0]; a.href = "#"; a.title = d[2]; a.setAttribute("role", "button"); a.textContent = d[1];
+          L.DomEvent.on(a, "click", function (e) { L.DomEvent.stop(e); d[3](); });
+        });
+        L.DomEvent.disableClickPropagation(c);
+        return c;
+      }
+    });
+    new Bar().addTo(map);
     if (window.ResizeObserver) {
       var rsT = null;
       new ResizeObserver(function () { clearTimeout(rsT); rsT = setTimeout(function () { try { map.invalidateSize({ animate: false }); } catch (e) {} }, 60); }).observe(host);
@@ -510,6 +532,7 @@
     var on = typeof force === "boolean" ? force : !document.body.classList.contains("rt-fullmap");
     document.body.classList.toggle("rt-fullmap", on);
     var b = $("rt-map-full"); if (b) b.textContent = on ? "⤡" : "⤢ הגדל";
+    syncMapBar();
     if (map) setTimeout(function () { map.invalidateSize(); refreshAntennas(); updateCompassLine(); }, 80);
   }
 

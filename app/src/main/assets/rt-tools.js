@@ -91,6 +91,7 @@
       var vis = 0; for (var i = 0; i < vs.vis.length; i++) vis += vs.vis[i];
       losStatus("מוכן · " + Math.round(vis * 100 / vs.vis.length) + "% מהשטח ברדיוס עם קו ראייה (" + (Date.now() - t0) + " מ״ש) · לחץ על המפה לפרטי נקודה");
       map.fitBounds([[b.south, b.west], [b.north, b.east]], { animate: true });
+      var mapEl2 = $("rt-map"); if (mapEl2 && mapEl2.scrollIntoView) mapEl2.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }).catch(function (e) {
       losStatus((e.message || String(e)) + " — אין נתוני גובה זמינים לאזור. הורד אותם מראש ב-📥 אופליין כשיש רשת.", true);
     }).then(function () { los.busy = false; });
@@ -245,6 +246,7 @@
       $("rt-link-detail").textContent = linkSummary(r);
       $("rt-link-out").classList.remove("hidden"); drawProfile(r);
       map.fitBounds([[b.south, b.west], [b.north, b.east]], { animate: true, padding: [30, 30] });
+      var mapEl = $("rt-map"); if (mapEl && mapEl.scrollIntoView) mapEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }).catch(function (e) { lkStatus((e.message || String(e)) + " — הורד נתוני גובה מראש ב-📥 אופליין כשיש רשת.", true); }).then(function () { link.busy = false; });
   }
   function clearLink() {
