@@ -121,7 +121,9 @@
        - from a straight run of at least DRIVE_MIN_LEN metres the travel direction is the bearing P0->Pn (true north, measured
          on the road itself); the compass error is that bearing minus the circular mean of the compass readings of the run;
        - the correction is a weighted circular mean of the latest accepted runs (outliers discarded) and is applied at once. */
-  var DRIVE_MAX_ANG = 0.5, DRIVE_MIN_LEN = 400, DRIVE_MIN_SPEED = 4, DRIVE_MAX_ACC = 20;
+  var DRIVE_MAX_ANG = 0.5, DRIVE_MIN_LEN = 200, DRIVE_MIN_SPEED = 4, DRIVE_MAX_ACC = 20;
+  var DRIVE_LENS = [100, 200, 400, 800, 1500];
+  (function () { var v = parseInt(prefGet("rt_drive_len"), 10); if (v >= 50 && v <= 5000) DRIVE_MIN_LEN = v; })();
   var drive = { on: false, pts: [], comp: [], mode: "", runs: [], accepted: 0 };
   var rad = Math.PI / 180;
   function circMean(a, w) { var x = 0, y = 0, W = 0; a.forEach(function (v, i) { var k = w ? w[i] : 1; x += k * Math.cos(v * rad); y += k * Math.sin(v * rad); W += k; }); return { mean: norm(Math.atan2(y, x) / rad), R: Math.hypot(x, y) / (W || 1) }; }
@@ -547,6 +549,12 @@
         });
         row("rt-cmp-reset", "↺", "אפס תיקון", function () { setOffset(0); });
         row("rt-cmp-drive", "🛣 נסיעה", "כיול לפי כיוון נסיעה מדוד (GPS) על כביש ישר", function () { setDriveCal(!drive.on); });
+        var lenBtn = row("rt-cmp-len", "📏 " + DRIVE_MIN_LEN + " מ׳", "אורך מינימלי של קטע ישר לכיול בנסיעה (לחץ להגדלה/החלפה)", function () {
+          var k = DRIVE_LENS.indexOf(DRIVE_MIN_LEN), nx = DRIVE_LENS[(k + 1) % DRIVE_LENS.length];
+          DRIVE_MIN_LEN = nx; prefSet("rt_drive_len", String(nx)); lenBtn.textContent = "📏 " + nx + " מ׳";
+          drive.pts = []; drive.comp = [];
+          if (typeof showToast === "function") showToast("כיול נסיעה", "אורך קטע ישר מינימלי: " + nx + " מ׳");
+        });
         var rot = row("rt-cmp-rot", "↻ סובב", "סיבוב המפה לפי כיוון ההצבעה (כבוי: המפה קבועה והקו נע עליה)", function () { setCompassRotate(!compassRotate); });
         if (compassRotate) rot.classList.add("on");
         L.DomEvent.disableClickPropagation(c);
