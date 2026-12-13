@@ -366,9 +366,31 @@
       if (!los.ref) { lkStatus("אין נקודת ייחוס של LOS — חשב קודם שכבת LOS", true); return; }
       setLinkPoint("A", los.ref.lat, los.ref.lon, "נקודת ייחוס LOS");
     });
-    // radio parameters do not need new terrain data: recompute the budget immediately
+    // radio parameters do not need new terrain data: recompute the budget immediately; the user's choice is kept between sessions
+    var rpGet = function (k) {
+      try { if (window.AndroidModem && window.AndroidModem.getPref) { var v = window.AndroidModem.getPref(k); if (v !== "") return v; } } catch (e) {}
+      try { return localStorage.getItem(k); } catch (e) { return null; }
+    };
+    var rpSet = function (k, v) {
+      try { if (window.AndroidModem && window.AndroidModem.setPref) window.AndroidModem.setPref(k, String(v)); } catch (e) {}
+      try { localStorage.setItem(k, String(v)); } catch (e) {}
+    };
+    var syncPreset = function (id) {                                   // the preset list follows the number; no match = "custom"
+      var sel = $(id + "-p"); if (!sel) return;
+      var v = parseFloat($(id).value), hit = "";
+      Array.prototype.forEach.call(sel.options, function (o) { if (o.value !== "" && parseFloat(o.value) === v) hit = o.value; });
+      sel.value = hit;
+    };
+    var radioChanged = function () { if (link.result) { renderBudget(link.result); $("rt-link-detail").textContent = linkSummary(link.result); } };
     ["rt-link-ptx", "rt-link-gtx", "rt-link-grx", "rt-link-loss", "rt-link-sens"].forEach(function (id) {
-      $(id).addEventListener("input", function () { if (link.result) { renderBudget(link.result); $("rt-link-detail").textContent = linkSummary(link.result); } });
+      var saved = rpGet("rt_" + id.replace(/-/g, "_")); if (saved != null && saved !== "" && !isNaN(parseFloat(saved))) $(id).value = saved;
+      syncPreset(id);
+      $(id).addEventListener("input", function () { rpSet("rt_" + id.replace(/-/g, "_"), $(id).value); syncPreset(id); radioChanged(); });
+      var sel = $(id + "-p");
+      if (sel) sel.addEventListener("change", function () {
+        if (sel.value === "") { $(id).focus(); return; }               // custom: type the value
+        $(id).value = sel.value; rpSet("rt_" + id.replace(/-/g, "_"), sel.value); radioChanged();
+      });
     });
     $("rt-link-go").addEventListener("click", computeLink);
     $("rt-link-clear").addEventListener("click", clearLink);
