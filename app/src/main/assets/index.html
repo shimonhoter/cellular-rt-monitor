@@ -759,7 +759,7 @@
                 runLogAnalytics();
             } else if (tabName === 'ai') {
                 document.getElementById('ai-dataset-badge').textContent =
-                    state.importedFileName ? `קובץ מיובא: ${state.importedFileName}` : `הנתונים המוצגים (${getActiveSamples().length} רשומות)`;
+                    state.importedFileName ? `קובץ מיובא: ${state.importedFileName}` : `הנתונים המוצגים (${dsMeta().count.toLocaleString()} רשומות)`;
             }
         }
 
@@ -1852,12 +1852,14 @@
 
             const avg = arr => arr.length ? (arr.reduce((a, b) => a + b, 0) / arr.length) : null;
             const avgRsrp = avg(rsrps);
-            const minRsrp = rsrps.length ? Math.min(...rsrps) : null;
-            const maxRsrp = rsrps.length ? Math.max(...rsrps) : null;
+            const minOf = arr => { let m = Infinity; for (let i = 0; i < arr.length; i++) if (arr[i] < m) m = arr[i]; return m; };     // no Math.min(...arr): a huge array overflows the call stack
+            const maxOf = arr => { let m = -Infinity; for (let i = 0; i < arr.length; i++) if (arr[i] > m) m = arr[i]; return m; };
+            const minRsrp = rsrps.length ? minOf(rsrps) : null;
+            const maxRsrp = rsrps.length ? maxOf(rsrps) : null;
 
             const avgSinr = avg(sinrs);
-            const minSinr = sinrs.length ? Math.min(...sinrs) : null;
-            const maxSinr = sinrs.length ? Math.max(...sinrs) : null;
+            const minSinr = sinrs.length ? minOf(sinrs) : null;
+            const maxSinr = sinrs.length ? maxOf(sinrs) : null;
 
             let hoTransitions = 0;
             let prevPci = null;
@@ -1894,13 +1896,71 @@
             };
         }
 
-        function runLogAnalytics() {
-            const stats = computeLogSummary();
-            const ds = state.importedSamples === null ? displayedDataset() : null;
+        /* ---- the displayed dataset is summarised by STREAMING it from the store in small chunks (never all rows in memory, never one long
+           blocking call): the UI thread is released between chunks, so tabs keep responding while a large log (100k+ rows) is analysed ---- */
+        function dsMeta() {
+            const f = state.logFilter || 'ALL', [from, to] = rng();
+            const count = f === 'SYS' ? 0 : (f === 'HO' ? RfStore.hoCount(from, to) : RfStore.count(from, to));
+            return { filter: f, from, to, count };
+        }
+        const yieldUi = () => new Promise(r => setTimeout(r, 0));
+        let _sumCache = null, _sumRun = 0;
+        async function computeLogSummaryAsync(onProgress, runId) {
+            if (state.importedSamples !== null) {
+                const smp = state.importedSamples, step = Math.max(1, Math.floor(smp.length / 40));
+                const sampled = []; for (let i = 0; i < smp.length; i += step) sampled.push(smp[i]);
+                return { stats: computeLogSummary(), sampled, meta: { filter: 'ALL', from: 0, to: 0, count: smp.length } };
+            }
+            const meta = dsMeta();
+            if (meta.filter === 'SYS' || !meta.count) return { stats: null, sampled: [], meta };
+            const key = [meta.filter, meta.from, meta.to, meta.count, RfStore.hoCount(meta.from, meta.to)].join('|');
+            if (_sumCache && _sumCache.key === key) return _sumCache;
+            const total = meta.count, step = Math.max(1, Math.floor(total / 40));
+            const rsrps = [], cellCounts = {}, ratCounts = {}, bandCounts = {}, sampled = [];
+            let n = 0, sSum = 0, sN = 0, sMin = Infinity, sMax = -Infinity, rSum = 0, qSum = 0, qN = 0, prevPci = null, trans = 0, rMin = Infinity, rMax = -Infinity;
+            const feed = (r) => {                                    // r = 21-column row (see RfStore.COLS)
+                const rsrp = r[14], rsrq = r[15], sinr = r[16], pci = r[9], tech = r[6] || r[5] || 'Unknown', band = r[7];
+                if (rsrp != null && !isNaN(rsrp) && rsrp < 0) { rsrps.push(Number(rsrp)); rSum += Number(rsrp); if (rsrp < rMin) rMin = Number(rsrp); if (rsrp > rMax) rMax = Number(rsrp); }
+                if (sinr != null && sinr !== '' && !isNaN(sinr)) { const v = Number(sinr); sSum += v; sN++; if (v < sMin) sMin = v; if (v > sMax) sMax = v; }
+                if (rsrq != null && rsrq !== '' && !isNaN(rsrq) && rsrq <= 0) { qSum += Number(rsrq); qN++; }
+                if (pci !== undefined && pci !== null && pci !== '---') { if (prevPci !== null && pci !== prevPci) trans++; prevPci = pci; cellCounts[pci] = (cellCounts[pci] || 0) + 1; }
+                ratCounts[tech] = (ratCounts[tech] || 0) + 1;
+                if (band) bandCounts[band] = (bandCounts[band] || 0) + 1;
+                if (n % step === 0) sampled.push({ timestamp: new Date(r[1]).toISOString(), tech: r[6], rat: r[5], band: r[7], cell_id: pci, rsrp: r[14], rsrq: r[15], sinr: r[16] });
+                n++;
+            };
+            if (meta.filter === 'HO') {
+                let before = 0;
+                for (;;) { const ch = RfStore.hoPage(before, 1500, meta.from, meta.to); if (!ch.length) break; ch.forEach(r => feed(r.slice(0, 21))); before = ch[ch.length - 1][0];
+                    if (runId != null && runId !== _sumRun) return null; if (onProgress) onProgress(n, total); await yieldUi(); }
+            } else {
+                let after = 0;
+                for (;;) { const ch = RfStore.chunkAsc(after, 1500, meta.from, meta.to); if (!ch.length) break; ch.forEach(feed); after = ch[ch.length - 1][0];
+                    if (runId != null && runId !== _sumRun) return null; if (onProgress) onProgress(n, total); await yieldUi(); }
+            }
+            if (!n) return { stats: null, sampled: [], meta };
+            const domRat = Object.entries(ratCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || '---';
+            const stats = {
+                totalSamples: n, rsrps,
+                avgRsrp: rsrps.length ? rSum / rsrps.length : null, minRsrp: rsrps.length ? rMin : null, maxRsrp: rsrps.length ? rMax : null,
+                avgSinr: sN ? sSum / sN : null, minSinr: sN ? sMin : null, maxSinr: sN ? sMax : null, avgRsrq: qN ? qSum / qN : null,
+                hoTransitions: RfStore.hoCount(meta.from, meta.to), uniqueCells: Object.keys(cellCounts).length, cellCounts, ratCounts, bandCounts, domRat
+            };
+            return (_sumCache = { key, stats, sampled, meta });
+        }
+
+        async function runLogAnalytics() {
+            const run = ++_sumRun;
+            const sub = document.getElementById('analytics-subtitle');
+            if (sub) sub.textContent = 'מחשב ניתוח…';
+            const res = await computeLogSummaryAsync((k, t) => { if (run === _sumRun && sub) sub.textContent = `מחשב ניתוח… ${Math.round(k / t * 100)}% (${k.toLocaleString()} / ${t.toLocaleString()})`; }, run);
+            if (!res || run !== _sumRun) return;                    // a newer run took over
+            const stats = res.stats;
+            const ds = state.importedSamples === null ? res.meta : null;
             const rangeTxt = ds && (ds.from || ds.to) ? `${ds.from ? fmtDateTime(ds.from) : 'מההתחלה'} ← ${ds.to ? fmtDateTime(ds.to) : 'עד עכשיו'}` : 'כל הזמן';
             document.getElementById('analytics-subtitle').textContent = state.importedFileName
                 ? `מנתח קובץ: ${state.importedFileName}`
-                : `מנתח רק את הנתונים המוצגים בלשונית הלוג: ${KIND_LABEL[ds.filter]} · ${rangeTxt} · ${ds.samples.length.toLocaleString()} רשומות`;
+                : `מנתח רק את הנתונים המוצגים בלשונית הלוג: ${KIND_LABEL[ds.filter]} · ${rangeTxt} · ${ds.count.toLocaleString()} רשומות`;
 
             if (!stats) {
                 document.getElementById('analytics-conclusions').innerHTML = (ds && ds.filter === 'SYS')
@@ -2048,21 +2108,18 @@
             document.getElementById('ai-user-prompt').value = text;
         }
 
-        function buildAiPayloadPrompt() {
+        async function buildAiPayloadPrompt() {
             const userPrompt = document.getElementById('ai-user-prompt').value.trim();
-            const stats = computeLogSummary();
-            const samples = getActiveSamples();
-
+            const lbl = document.getElementById('ai-status-lbl');
+            if (lbl) lbl.textContent = 'מכין נתונים…';
+            const res = await computeLogSummaryAsync((k, t) => { if (lbl) lbl.textContent = `מכין נתונים… ${Math.round(k / t * 100)}%`; });
+            if (lbl) lbl.textContent = '';
+            const stats = res && res.stats, samples = res ? res.sampled : [];
             if (!stats || samples.length === 0) {
                 return null;
             }
 
-            const step = Math.max(1, Math.floor(samples.length / 40));
-            const sampledRows = [];
-            for (let i = 0; i < samples.length; i += step) {
-                const s = samples[i];
-                sampledRows.push(`${s.timestamp || ''} | ${s.tech || s.rat} | Band:${s.band || '-'} | PCI:${s.cell_id} | RSRP:${s.rsrp} | RSRQ:${s.rsrq} | SINR:${s.sinr}`);
-            }
+            const sampledRows = samples.map(s => `${s.timestamp || ''} | ${s.tech || s.rat} | Band:${s.band || '-'} | PCI:${s.cell_id} | RSRP:${s.rsrp} | RSRQ:${s.rsrq} | SINR:${s.sinr}`);
 
             return `הנחיית המשתמש:
 ${userPrompt}
@@ -2080,8 +2137,8 @@ SINR (איכות אות): ממוצע ${stats.avgSinr?.toFixed(1)} dB (טווח $
 ${sampledRows.join('\n')}`;
         }
 
-        function copyPromptWithLogData() {
-            const fullText = buildAiPayloadPrompt();
+        async function copyPromptWithLogData() {
+            const fullText = await buildAiPayloadPrompt();
             if (!fullText) {
                 showToast('אין נתוני לוג', 'אסוף דגימות או טען קובץ לוג לפני הפקת הפרומפט.', 'warn');
                 return;
@@ -2093,7 +2150,7 @@ ${sampledRows.join('\n')}`;
         }
 
         async function runDirectGeminiAnalysis() {
-            const fullText = buildAiPayloadPrompt();
+            const fullText = await buildAiPayloadPrompt();
             if (!fullText) {
                 showToast('אין נתוני לוג', 'אסוף דגימות או טען קובץ לוג תחילה.', 'warn');
                 return;
@@ -2101,7 +2158,7 @@ ${sampledRows.join('\n')}`;
 
             const apiKey = document.getElementById('gemini-api-key').value.trim();
             if (!apiKey) {
-                copyPromptWithLogData();
+                await copyPromptWithLogData();
                 showToast('לא הוזן מפתח API', 'הפרומפט המלא עם נתוני הלוג הועתק ללוח שלך להדבקה ישירה.', 'info');
                 return;
             }
