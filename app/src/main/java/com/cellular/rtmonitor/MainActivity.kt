@@ -561,6 +561,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun getAppVersion(): String = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Exception) { "" }
+
+        @JavascriptInterface
         fun getPref(key: String): String =
             getSharedPreferences("rt_prefs", MODE_PRIVATE).getString(key, "") ?: ""
 

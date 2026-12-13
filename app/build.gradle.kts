@@ -12,7 +12,7 @@ android {
         minSdk = 24
         targetSdk = 34
         versionCode = ((System.getenv("VERSION_CODE")?.toIntOrNull() ?: 100) + 100)
-        versionName = "4.1.9"
+        versionName = "4.2.${System.getenv("VERSION_CODE")?.toIntOrNull() ?: 0}"       // 4.2.<CI build number>
     }
 
     signingConfigs {

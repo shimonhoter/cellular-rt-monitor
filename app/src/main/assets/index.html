@@ -95,7 +95,7 @@
     <header class="bg-slate-900 border-b border-slate-800 px-2 pt-1.5 pb-1 shrink-0 z-40">
         <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 min-w-0">
-                <span class="text-cyan-400 font-black text-sm tracking-tight leading-none">RT-MON<span class="text-[9px] text-slate-500 font-normal mr-1">v4.2</span></span>
+                <span class="text-cyan-400 font-black text-sm tracking-tight leading-none">RT-MON<span id="app-version" class="text-[9px] text-slate-500 font-normal mr-1">v4.2</span></span>
                 <span id="status-badge" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                     <span id="status-dot" class="w-1.5 h-1.5 rounded-full bg-amber-400 live-dot"></span>
                     <span id="status-text">WAITING HW</span>
@@ -2467,5 +2467,6 @@ if (window.__rtStableV41) return;
 })();
 </script>
 
+<script>try{var __v=window.AndroidModem&&window.AndroidModem.getAppVersion&&window.AndroidModem.getAppVersion();if(__v){var __e=document.getElementById("app-version");if(__e)__e.textContent="v"+__v;}}catch(e){}</script>
 </body>
 </html>
