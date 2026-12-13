@@ -767,7 +767,7 @@
             const container = document.getElementById('toast-container');
             const toast = document.createElement('div');
             const borderCol = type === 'ho' ? 'border-cyan-500' : (type === 'warn' ? 'border-rose-500' : 'border-indigo-500');
-            toast.className = `pointer-events-auto bg-slate-900/95 border-r-4 ${borderCol} border border-slate-700 rounded-lg p-2 shadow-xl text-xs`;
+            toast.className = `pointer-events-none bg-slate-900/95 border-r-4 ${borderCol} border border-slate-700 rounded-lg p-2 shadow-xl text-xs`;
             toast.innerHTML = `<div class="font-bold text-cyan-300">${title}</div><div class="text-slate-200 text-[11px]">${message}</div>`;
             container.appendChild(toast);
             setTimeout(() => toast.remove(), 3500);
